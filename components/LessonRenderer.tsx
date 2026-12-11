@@ -1,7 +1,7 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import type { LessonContent } from "@/lib/content";
+import type { NodeContent } from "@/lib/content";
 import { renderMarkdown } from "@/lib/markdown";
 import VideoBlock from "./VideoBlock";
 import QuizBlock from "./QuizBlock";
@@ -13,13 +13,14 @@ import { Text } from "@astryxdesign/core/Text";
 // read-only from the stored snapshot.
 const WhiteboardBlock = dynamic(() => import("./WhiteboardBlock"), { ssr: false });
 
-// Custom lesson-page renderer. Blocks render in stored order.
-// No generic LMS chrome, no locking, no auto-advance.
-export default function LessonRenderer({ content }: { content: LessonContent }) {
+// Custom node-page renderer. Blocks render in stored order.
+// No generic LMS chrome, no locking, no auto-advance. (Name kept from
+// the lesson era; studio preview imports it too.)
+export default function LessonRenderer({ content }: { content: NodeContent }) {
   if (content.blocks.length === 0) {
     return (
       <Card>
-        <Text type="supporting">This lesson has no blocks yet.</Text>
+        <Text type="supporting">This page has no blocks yet.</Text>
       </Card>
     );
   }
@@ -30,24 +31,45 @@ export default function LessonRenderer({ content }: { content: LessonContent }) 
         if (block.kind === "quiz") return <QuizBlock key={block.id} block={block} />;
         if (block.kind === "whiteboard") return <WhiteboardBlock key={block.id} snapshot={block.snapshot} />;
         if (block.kind === "references") {
-          // Render-only for now (editor support is a follow-up); live
-          // goal nodes already carry these blocks.
+          // Render-only (decision D8; editor support is a follow-up);
+          // live goal nodes already carry these blocks. Only http(s)
+          // URLs become links — anything else renders as plain text,
+          // so a stored javascript: URL can never become clickable.
+          if (block.items.length === 0) return null;
           return (
             <Card key={block.id}>
               <Text weight="semibold">References</Text>
-              <ul className="mt-2 flex flex-col gap-1">
-                {block.items.map((item) => (
-                  <li key={item.id}>
-                    <a
-                      href={item.url}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="text-sm underline underline-offset-2"
-                    >
-                      {item.preview || item.url}
-                    </a>
-                  </li>
-                ))}
+              <ul className="mt-2 flex flex-col gap-2">
+                {block.items.map((item) => {
+                  let host = "";
+                  try {
+                    const url = new URL(item.url);
+                    if (url.protocol === "http:" || url.protocol === "https:") {
+                      host = url.hostname;
+                    }
+                  } catch {
+                    host = "";
+                  }
+                  return (
+                    <li key={item.id} className="text-sm">
+                      {host ? (
+                        <a
+                          href={item.url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="underline underline-offset-2"
+                        >
+                          {item.preview || item.url}
+                        </a>
+                      ) : (
+                        <span>{item.preview || item.url}</span>
+                      )}
+                      {host && item.preview && (
+                        <span className="text-secondary"> · {host}</span>
+                      )}
+                    </li>
+                  );
+                })}
               </ul>
             </Card>
           );

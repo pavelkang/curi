@@ -69,7 +69,7 @@ export default function Nav() {
         </span>
       }
     >
-      <TopNavItem label="Courses" href="/" isSelected={pathname === "/"} />
+      <TopNavItem label="Goals" href="/" isSelected={pathname === "/" || pathname.startsWith("/goals") || pathname.startsWith("/nodes")} />
       {(isCreator || demoMode) && (
         <TopNavItem label="Studio" href="/studio" isSelected={pathname.startsWith("/studio")} />
       )}
