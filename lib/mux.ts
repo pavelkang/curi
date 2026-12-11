@@ -12,7 +12,7 @@ function muxAuthHeader(): string {
   return `Basic ${Buffer.from(`${id}:${secret}`).toString("base64")}`;
 }
 
-export async function createMuxDirectUpload(opts: { lessonId?: string }): Promise<{
+export async function createMuxDirectUpload(opts: { nodeId?: string }): Promise<{
   uploadUrl: string;
   uploadId: string;
 }> {
@@ -36,8 +36,8 @@ export async function createMuxDirectUpload(opts: { lessonId?: string }): Promis
           },
         ],
         // Passthrough lets the webhook map the finished asset back to
-        // the lesson it came from. It is the lesson id, nothing else.
-        ...(opts.lessonId ? { passthrough: opts.lessonId } : {}),
+        // the node it came from. It is the node id, nothing else.
+        ...(opts.nodeId ? { passthrough: opts.nodeId } : {}),
       },
     }),
   });

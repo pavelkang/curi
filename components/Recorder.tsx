@@ -26,12 +26,12 @@ import { Selector } from "@astryxdesign/core/Selector";
 
 type Mode = "screen-camera" | "screen-only" | "camera-only";
 
-export default function Recorder({ lessonId, onUploaded, onLocalVideo }: {
-  lessonId?: string;
+export default function Recorder({ nodeId, onUploaded, onLocalVideo }: {
+  nodeId?: string;
   onUploaded?: (info: { uploadId: string }) => void;
   // Demo mode: called with the recorded blob when the teacher saves
   // the take in this browser. The caller persists it (IndexedDB) and
-  // attaches it to the lesson's video block.
+  // attaches it to the node's video block.
   onLocalVideo?: (blob: Blob) => void;
 }) {
   const [mode, setMode] = useState<Mode>("screen-camera");
@@ -189,7 +189,7 @@ export default function Recorder({ lessonId, onUploaded, onLocalVideo }: {
       const res = await fetch("/api/mux/uploads", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ lessonId }),
+        body: JSON.stringify({ nodeId }),
       });
       if (!res.ok) throw new Error(`Upload creation failed (${res.status}): ${await res.text()}`);
       const { uploadUrl, uploadId } = (await res.json()) as { uploadUrl: string; uploadId: string };

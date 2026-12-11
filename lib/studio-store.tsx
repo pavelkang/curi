@@ -24,8 +24,8 @@ import { createClient, isSupabaseConfigured } from "@/lib/supabase/client";
 import { readPreviewDone, writePreviewDone } from "@/lib/checklist";
 import {
   emptyContent, newId, parseContent,
-  type Course, type Lesson, type LessonBlock, type Node, type NodeContent,
-  type NodeListItem, type NodePrereq, type Section, type SectionDependency,
+  type LessonBlock, type Node, type NodeContent,
+  type NodeListItem, type NodePrereq,
 } from "@/lib/content";
 import { buildGraph, unpublishedInClosure, wouldCreateCycle, type NodeGraph } from "@/lib/graph";
 import * as api from "@/lib/nodes-api";
@@ -156,25 +156,6 @@ export type StudioContextValue = {
   // (see lib/checklist.ts relevantNode). Null until anything is
   // touched; the checklist then falls back to the first goal.
   lastNodeId: string | null;
-  // --- Legacy compat for the pre-port student pages -----------------
-  // Workstream B (PR #5) rewrites app/page.tsx, CourseDetail, and
-  // LessonDetail onto nodes and deletes these. Until B merges, the
-  // old pages still read these fields, so they stay as empty arrays
-  // to keep this branch typechecking. Do not build new code on them.
-  /** @deprecated Pre-port student pages only; removed when B merges. */
-  courses: Course[];
-  /** @deprecated Pre-port student pages only; removed when B merges. */
-  sections: Section[];
-  /** @deprecated Pre-port student pages only; removed when B merges. */
-  lessons: Lesson[];
-  /** @deprecated Pre-port student pages only; removed when B merges. */
-  deps: SectionDependency[];
-  /** @deprecated Pre-port student pages only; removed when B merges. */
-  sectionsFor: (courseId: string) => Section[];
-  /** @deprecated Pre-port student pages only; removed when B merges. */
-  lessonsFor: (sectionId: string) => Lesson[];
-  /** @deprecated Pre-port student pages only; removed when B merges. */
-  courseOfLesson: (lesson: Lesson) => Course | undefined;
 };
 
 const StudioContext = createContext<StudioContextValue | null>(null);
@@ -570,9 +551,6 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       setNodePublished, unpublishedClosure, publishClosure,
       addPrereq, removePrereq, becomeCreator, ensureNodeLoaded,
       previewDone, setPreviewDone, lastNodeId,
-      // Legacy compat (see type): empty until B merges.
-      courses: [], sections: [], lessons: [], deps: [],
-      sectionsFor: () => [], lessonsFor: () => [], courseOfLesson: () => undefined,
     }),
     [
       hydrated, userId, isCreator, error, nodes, ownNodes, visibleNodes, edges,
