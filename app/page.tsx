@@ -1,178 +1,120 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { createClient, isSupabaseConfigured } from "@/lib/supabase/client";
-import { useStudio } from "@/lib/studio-store";
-import type { Course } from "@/lib/content";
-import { Button } from "@/components/ui/button";
-import { IconButton } from "@astryxdesign/core/IconButton";
+// Home: published goals. A goal is a node with is_goal=true; its card
+// shows the size of its prerequisite path and, when signed in (or in
+// demo mode), how much of that path is done. Signed-out browsing of
+// published goals works — RLS serves them to anon and there is no
+// sign-in wall for reading; sign-in only gates progress tracking.
+//
+// Demo mode reads the SAME store the Studio uses (nodes shape, owned
+// by workstream C — see lib/demo-nodes.ts), so a demo goal a teacher
+// creates and publishes shows up here. Only published demo goals are
+// listed; a draft goal is still previewable at its own URL.
+
 import { ArrowRight } from "lucide-react";
 import NextLink from "next/link";
+import { useNodeGraph } from "@/lib/use-node-graph";
+import { buildGraph, progressRollup } from "@/lib/graph";
+import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Heading } from "@astryxdesign/core/Heading";
+import { IconButton } from "@astryxdesign/core/IconButton";
+import { Link } from "@astryxdesign/core/Link";
+import { Skeleton } from "@astryxdesign/core/Skeleton";
 import { Text } from "@astryxdesign/core/Text";
 import { VStack } from "@astryxdesign/core/VStack";
 import { HStack } from "@astryxdesign/core/HStack";
-import { Skeleton } from "@astryxdesign/core/Skeleton";
-import { Link } from "@astryxdesign/core/Link";
 
-const demoMode = !isSupabaseConfigured;
-
-// Course list. Demo mode reads the SAME store the Studio uses
-// (lib/studio-store.tsx, localStorage `curi-studio-demo-v1`), so a
-// demo course a teacher creates — and publishes — shows up here.
-// Only published demo courses are listed on the home page; an
-// unpublished demo course is still previewable at its own URL.
-// Lesson counts are real: counted from sections/lessons rows, never invented.
 export default function Home() {
-  const studio = useStudio();
-  const [courses, setCourses] = useState<Course[]>([]);
-  const [lessonCounts, setLessonCounts] = useState<Record<string, number>>({});
-  const [sectionCounts, setSectionCounts] = useState<Record<string, number>>({});
-  const [loading, setLoading] = useState(!demoMode);
-  const [signedIn, setSignedIn] = useState(false);
+  const student = useNodeGraph();
+  const goals = student.publishedGoals;
 
-  // Demo: counts from the shared store, once it has hydrated from
-  // this browser. Until then, show skeletons — not "No courses yet".
-  useEffect(() => {
-    if (!demoMode || !studio.hydrated) return;
-    const sc: Record<string, number> = {};
-    const lc: Record<string, number> = {};
-    for (const s of studio.sections) sc[s.course_id] = (sc[s.course_id] ?? 0) + 1;
-    const secToCourse = new Map(studio.sections.map((s) => [s.id, s.course_id]));
-    for (const l of studio.lessons) {
-      const cid = secToCourse.get(l.section_id);
-      if (cid) lc[cid] = (lc[cid] ?? 0) + 1;
-    }
-    setSectionCounts(sc);
-    setLessonCounts(lc);
-  }, [demoMode, studio.hydrated, studio.sections, studio.lessons]);
-
-  useEffect(() => {
-    if (!isSupabaseConfigured) return;
-    const supabase = createClient();
-    (async () => {
-      const { data: userData } = await supabase.auth.getUser();
-      setSignedIn(Boolean(userData.user));
-      if (!userData.user) {
-        setLoading(false);
-        return;
-      }
-      const { data } = await supabase
-        .from("courses")
-        .select("id, creator_id, title, description, published, created_at")
-        .eq("published", true)
-        .order("created_at", { ascending: false });
-      const list = (data ?? []) as Course[];
-      setCourses(list);
-      if (list.length > 0) {
-        const { data: secs } = await supabase
-          .from("sections")
-          .select("id, course_id")
-          .in("course_id", list.map((c) => c.id));
-        const secRows = (secs ?? []) as { id: string; course_id: string }[];
-        const sc: Record<string, number> = {};
-        secRows.forEach((s) => { sc[s.course_id] = (sc[s.course_id] ?? 0) + 1; });
-        setSectionCounts(sc);
-        if (secRows.length > 0) {
-          const { data: les } = await supabase
-            .from("lessons")
-            .select("id, section_id")
-            .in("section_id", secRows.map((s) => s.id));
-          const secToCourse = new Map(secRows.map((s) => [s.id, s.course_id]));
-          const lc: Record<string, number> = {};
-          ((les ?? []) as { id: string; section_id: string }[]).forEach((l) => {
-            const cid = secToCourse.get(l.section_id);
-            if (cid) lc[cid] = (lc[cid] ?? 0) + 1;
-          });
-          setLessonCounts(lc);
-        }
-      }
-      setLoading(false);
-    })();
-  }, []);
-
-  const courseCards = (coursesToRender: Course[]) => (
-    <div className="grid gap-5 sm:grid-cols-2">
-      {coursesToRender.map((c) => (
-        <Card key={c.id}>
-          <VStack gap={2}>
-            <Heading level={3}>
-              <Link href={`/courses/${c.id}`}>{c.title}</Link>
-            </Heading>
-            {c.description && <Text type="supporting">{c.description}</Text>}
-            <HStack gap={3} vAlign="center">
-              <Text type="supporting">
-                {sectionCounts[c.id] ?? 0} {(sectionCounts[c.id] ?? 0) === 1 ? "section" : "sections"} · {lessonCounts[c.id] ?? 0} {(lessonCounts[c.id] ?? 0) === 1 ? "lesson" : "lessons"}
-              </Text>
-              <IconButton label="Open" variant="ghost" size="sm" href={`/courses/${c.id}`} as={NextLink} icon={<ArrowRight className="h-4 w-4" aria-hidden />} />
-            </HStack>
-          </VStack>
-        </Card>
-      ))}
-    </div>
+  // Path counts/rollups on the home page use the published subgraph
+  // only: a creator's own unpublished prerequisites are not part of
+  // what a learner sees, so they must not inflate the counts.
+  const publishedGraph = buildGraph(
+    student.nodes.filter((n) => n.published),
+    student.edges,
   );
-
-  if (demoMode) {
-    const published = studio.courses.filter((c) => c.published);
-    return (
-      <VStack gap={4}>
-        <VStack gap={2}>
-          <Heading level={1}>Courses</Heading>
-        </VStack>
-        {!studio.hydrated ? (
-          <div className="grid gap-5 sm:grid-cols-2">
-            <Skeleton height={256} />
-            <Skeleton height={256} />
-          </div>
-        ) : published.length === 0 ? (
-          <>
-            <Text>No courses yet.</Text>
-            <div>
-              <Button label="Go to Studio" variant="secondary" href="/studio" />
-            </div>
-          </>
-        ) : (
-          courseCards(published)
-        )}
-      </VStack>
-    );
-  }
-
-  if (!signedIn && !loading) {
-    return (
-      <VStack gap={4}>
-        <VStack gap={2}>
-          <Heading level={1}>Curi</Heading>
-        </VStack>
-        <div>
-          <Button label="Sign in" href="/auth" />
-        </div>
-      </VStack>
-    );
-  }
 
   return (
     <VStack gap={4}>
       <VStack gap={2}>
-        <Heading level={1}>Courses</Heading>
+        <Heading level={1}>Goals</Heading>
+        <Text type="supporting">
+          Start from what you want to be able to do, then learn backwards
+          through the prerequisites.
+        </Text>
       </VStack>
-      {loading ? (
+
+      {student.loading ? (
         <div className="grid gap-5 sm:grid-cols-2">
           <Skeleton height={256} />
           <Skeleton height={256} />
         </div>
-      ) : courses.length === 0 ? (
+      ) : student.error ? (
         <Card>
           <VStack gap={2}>
-            <Text>No published courses yet</Text>
+            <Text weight="semibold">Could not load goals</Text>
+            <Text type="supporting">{student.error}</Text>
+          </VStack>
+        </Card>
+      ) : goals.length === 0 ? (
+        <Card>
+          <VStack gap={2}>
+            <Text>No published goals yet.</Text>
             <div>
               <Button label="Go to Studio" variant="secondary" href="/studio" />
             </div>
           </VStack>
         </Card>
       ) : (
-        courseCards(courses)
+        <div className="grid gap-5 sm:grid-cols-2">
+          {goals.map((goal) => {
+            const rollup = progressRollup(
+              publishedGraph,
+              goal.id,
+              student.doneIds,
+            );
+            const prereqCount = Math.max(rollup.total - 1, 0);
+            return (
+              <Card key={goal.id}>
+                <VStack gap={2}>
+                  <Heading level={3}>
+                    <Link href={`/goals/${goal.id}`}>{goal.title}</Link>
+                  </Heading>
+                  {goal.summary && (
+                    <Text type="supporting">{goal.summary}</Text>
+                  )}
+                  <HStack gap={3} vAlign="center">
+                    <Text type="supporting">
+                      {prereqCount}{" "}
+                      {prereqCount === 1 ? "prerequisite" : "prerequisites"} ·{" "}
+                      {rollup.total} {rollup.total === 1 ? "step" : "steps"}
+                      {student.signedIn &&
+                        ` · ${rollup.done} done (${rollup.percent}%)`}
+                    </Text>
+                    <IconButton
+                      label="Open"
+                      variant="ghost"
+                      size="sm"
+                      href={`/goals/${goal.id}`}
+                      as={NextLink}
+                      icon={<ArrowRight className="h-4 w-4" aria-hidden />}
+                    />
+                  </HStack>
+                </VStack>
+              </Card>
+            );
+          })}
+        </div>
+      )}
+
+      {!student.loading && !student.signedIn && goals.length > 0 && (
+        <Text type="supporting">
+          Browsing is open to everyone. <Link href="/auth">Sign in</Link>{" "}
+          to track your progress.
+        </Text>
       )}
     </VStack>
   );

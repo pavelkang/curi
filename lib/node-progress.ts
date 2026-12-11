@@ -1,8 +1,10 @@
 // Learner "mark done" state in demo mode (no backend): kept in this
-// browser only, keyed by lesson id. Live mode still uses Supabase
-// (lesson_progress) and never touches this.
+// browser only, keyed by node id. Live mode uses Supabase
+// (node_progress, via lib/nodes-api.ts) and never touches this.
+// Replaces lib/lesson-progress.ts from the courses/sections/lessons era;
+// the key changed with the model, so old lesson ids are not carried over.
 
-const PROGRESS_KEY = "curi-lesson-progress-v1";
+const PROGRESS_KEY = "curi-node-progress-v1";
 
 function readAll(): Record<string, boolean> {
   if (typeof window === "undefined") return {};
@@ -21,19 +23,23 @@ function readAll(): Record<string, boolean> {
   }
 }
 
-export function readLocalProgress(): Record<string, boolean> {
+export function readLocalNodeProgress(): Record<string, boolean> {
   return readAll();
 }
 
-export function readLocalLessonDone(lessonId: string): boolean {
-  return Boolean(readAll()[lessonId]);
+export function readLocalDoneIds(): Set<string> {
+  return new Set(
+    Object.entries(readAll())
+      .filter(([, done]) => done)
+      .map(([id]) => id),
+  );
 }
 
-export function writeLocalLessonDone(lessonId: string, done: boolean): void {
+export function writeLocalNodeDone(nodeId: string, done: boolean): void {
   try {
     const all = readAll();
-    if (done) all[lessonId] = true;
-    else delete all[lessonId];
+    if (done) all[nodeId] = true;
+    else delete all[nodeId];
     window.localStorage.setItem(PROGRESS_KEY, JSON.stringify(all));
   } catch {
     // Private mode / quota: the toggle still works for this page view.
