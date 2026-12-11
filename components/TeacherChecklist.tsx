@@ -9,20 +9,20 @@
 // real Studio state; step 4 (Preview as learner) is recorded when the
 // teacher opens the learner view — the step-4 link, a Studio "Preview
 // as learner" button, or visiting a learner page in demo mode — and
-// the circle still toggles it by hand. Step 2 ticks only for a lesson
+// the circle still toggles it by hand. Step 2 ticks only for a node
 // with a playable video (a Mux playback id or a locally saved take),
 // never for an empty video block. In demo mode Publish only flips
 // the local flag; the top banner says so. Steps name the
-// last-touched course (lib/checklist.ts), not the first course.
+// last-touched node (lib/checklist.ts), not the first goal.
 // Progress is computed by lib/checklist.ts, shared with the compact
 // sidebar indicator in StudioShell so the two can never disagree.
 
 import { useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Check, X } from "lucide-react";
 import { useStudio } from "@/lib/studio-store";
 import { isPlayableVideoBlock } from "@/lib/content";
-import { checklistDoneCount, CHECKLIST_TOTAL, computeChecklistSteps, relevantCourse } from "@/lib/checklist";
+import { checklistDoneCount, CHECKLIST_TOTAL, computeChecklistSteps, relevantNode } from "@/lib/checklist";
 import { Button } from "@astryxdesign/core/Button";
 import { IconButton } from "@astryxdesign/core/IconButton";
 import { Heading } from "@astryxdesign/core/Heading";
@@ -65,15 +65,6 @@ export default function TeacherChecklist() {
   // here and there is no server/client mismatch to hydrate.
   const [dismissed, setDismissed] = useState<boolean>(() => readDismissed());
 
-  // Live mode: load every course's detail so steps 2-3 can be
-  // auto-detected from real state. Demo mode already holds all
-  // sections/lessons in the store, so this is a no-op there.
-  useEffect(() => {
-    if (studio.demoMode || !studio.hydrated) return;
-    for (const course of studio.courses) void studio.ensureCourseLoaded(course.id);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [studio.demoMode, studio.hydrated, studio.courses.length]);
-
   const dismiss = (next: boolean) => {
     setDismissed(next);
     writeDismissed(next);
@@ -92,37 +83,34 @@ export default function TeacherChecklist() {
     );
   }
 
-  const steps = computeChecklistSteps(studio.courses, studio.lessons, studio.previewDone);
+  const steps = computeChecklistSteps(studio.ownNodes, studio.previewDone);
   const doneCount = checklistDoneCount(steps);
-  const { hasCourse, hasPlayableVideo, hasQuiz, previewDone, isPublished } = steps;
+  const { hasGoal, hasPlayableVideo, hasQuiz, previewDone, isPublished } = steps;
 
-  // Named course: the last-touched one (see lib/checklist.ts), not
-  // the first — with two courses the first can be an empty draft.
-  // Steps 2/3 link to lessons of that course when it has any.
-  const firstCourse = relevantCourse(studio.courses, studio.lastCourseId, (c) =>
-    c.published || studio.sectionsFor(c.id).length > 0,
+  // Named node: the last-touched one (see lib/checklist.ts), not
+  // the first — with two goals the first can be an empty draft.
+  const named = relevantNode(studio.ownNodes, studio.lastNodeId, (n) =>
+    n.published || n.content.blocks.length > 0,
   );
-  const relevantSectionIds = new Set(
-    firstCourse ? studio.sectionsFor(firstCourse.id).map((s) => s.id) : [],
-  );
-  const relevantLessons = studio.lessons.filter((l) => relevantSectionIds.has(l.section_id));
-  const lessons = relevantLessons.length > 0 ? relevantLessons : studio.lessons;
-  const firstLessonWithVideo =
-    lessons.find((l) =>
-      l.content.blocks.some((b) => b.kind === "video" && isPlayableVideoBlock(b)),
+  const firstNodeWithVideo =
+    studio.ownNodes.find((n) =>
+      n.content.blocks.some((b) => b.kind === "video" && isPlayableVideoBlock(b)),
     ) ??
-    lessons.find((l) => l.content.blocks.some((b) => b.kind === "video"));
-  const firstLessonWithQuiz = lessons.find((l) =>
-    l.content.blocks.some((b) => b.kind === "quiz"),
+    studio.ownNodes.find((n) => n.content.blocks.some((b) => b.kind === "video"));
+  const firstNodeWithQuiz = studio.ownNodes.find((n) =>
+    n.content.blocks.some((b) => b.kind === "quiz"),
   );
-  const firstLesson = firstLessonWithVideo ?? firstLessonWithQuiz ?? lessons[0];
-  const firstLessonCourse = firstLesson ? studio.courseOfLesson(firstLesson) : undefined;
-  const lessonHref = (lessonId: string, courseId: string) =>
-    `/studio/courses/${courseId}/lessons/${lessonId}`;
+  const firstNode = firstNodeWithVideo ?? firstNodeWithQuiz ?? named;
+  const nodeHref = (id: string) => `/studio/nodes/${id}`;
+  const previewHref = named
+    ? named.is_goal
+      ? `/goals/${named.id}`
+      : `/nodes/${named.id}`
+    : null;
 
-  const onCreateCourse = async () => {
-    const course = await studio.createCourse();
-    router.push(`/studio/courses/${course.id}`);
+  const onCreateGoal = async () => {
+    const node = await studio.createNode(true);
+    router.push(nodeHref(node.id));
   };
 
   // One circle per step, done or not — step 4's toggle is the same
@@ -186,44 +174,36 @@ export default function TeacherChecklist() {
         />
         <ol className="space-y-3">
           {step(
-            hasCourse,
-            "1. Create a course",
-            hasCourse && firstCourse ? (
-              <AstryxLink href={`/studio/courses/${firstCourse.id}`}>{firstCourse.title}</AstryxLink>
+            hasGoal,
+            "1. Create a goal",
+            hasGoal && named ? (
+              <AstryxLink href={nodeHref(named.id)}>{named.title}</AstryxLink>
             ) : (
-              <Button label="Create a course" size="sm" onClick={() => void onCreateCourse()} />
+              <Button label="Create a goal" size="sm" onClick={() => void onCreateGoal()} />
             ),
           )}
           {step(
             hasPlayableVideo,
-            "2. Record a lesson",
-            firstLesson && firstLessonCourse ? (
-              <AstryxLink href={lessonHref(firstLesson.id, firstLessonCourse.id)}>{firstLesson.title}</AstryxLink>
-            ) : firstCourse ? (
-              <AstryxLink href={`/studio/courses/${firstCourse.id}`}>{firstCourse.title}</AstryxLink>
+            "2. Record a node",
+            firstNode ? (
+              <AstryxLink href={nodeHref(firstNode.id)}>{firstNode.title}</AstryxLink>
             ) : (
-              <Text type="supporting">Create a course first</Text>
+              <Text type="supporting">Create a goal first</Text>
             ),
           )}
           {step(
             hasQuiz,
             "3. Add a quiz",
-            firstLessonWithQuiz && studio.courseOfLesson(firstLessonWithQuiz) ? (
-              <AstryxLink
-                href={lessonHref(firstLessonWithQuiz.id, studio.courseOfLesson(firstLessonWithQuiz)!.id)}
-              >
-                {firstLessonWithQuiz.title}
-              </AstryxLink>
-            ) : firstLesson && firstLessonCourse ? (
-              <AstryxLink href={lessonHref(firstLesson.id, firstLessonCourse.id)}>{firstLesson.title}</AstryxLink>
-            ) : firstCourse ? (
-              <AstryxLink href={`/studio/courses/${firstCourse.id}`}>{firstCourse.title}</AstryxLink>
+            firstNodeWithQuiz ? (
+              <AstryxLink href={nodeHref(firstNodeWithQuiz.id)}>{firstNodeWithQuiz.title}</AstryxLink>
+            ) : firstNode ? (
+              <AstryxLink href={nodeHref(firstNode.id)}>{firstNode.title}</AstryxLink>
             ) : (
-              <Text type="supporting">Create a course first</Text>
+              <Text type="supporting">Create a goal first</Text>
             ),
           )}
-          {/* Step 4: the WHOLE row (label + course name) is the preview
-              link — previously only the course name on the right was
+          {/* Step 4: the WHOLE row (label + node name) is the preview
+              link — previously only the name on the right was
               clickable, so the affordance was easy to miss. The circle
               stays separate: it is the manual done/undone toggle, not
               part of the link (a button inside a link is invalid, and
@@ -231,32 +211,32 @@ export default function TeacherChecklist() {
               Text, so the link colour is not overridden inline. */}
           <li className="flex items-center gap-3">
             {circle(previewDone, () => studio.setPreviewDone(!previewDone))}
-            {firstCourse ? (
+            {named && previewHref ? (
               <a
-                href={`/courses/${firstCourse.id}`}
+                href={previewHref}
                 target="_blank"
                 rel="noreferrer"
-                aria-label={`Preview ${firstCourse.title} as learner`}
+                aria-label={`Preview ${named.title} as learner`}
                 onClick={() => studio.setPreviewDone(true)}
                 className="flex min-w-0 flex-1 items-center justify-between gap-3 text-accent hover:underline"
               >
                 <span className="min-w-0 flex-1 font-semibold">4. Preview as learner (new tab)</span>
-                <span className="min-w-0 shrink-0 truncate">{firstCourse.title} ↗</span>
+                <span className="min-w-0 shrink-0 truncate">{named.title} ↗</span>
               </a>
             ) : (
               <span className="flex min-w-0 flex-1 items-center justify-between gap-3">
                 <span className="min-w-0 flex-1 font-semibold">4. Preview as learner</span>
-                <span className="shrink-0 text-sm text-secondary">Create a course first</span>
+                <span className="shrink-0 text-sm text-secondary">Create a goal first</span>
               </span>
             )}
           </li>
           {step(
             isPublished,
             "5. Publish",
-            firstCourse ? (
-              <AstryxLink href={`/studio/courses/${firstCourse.id}`}>{firstCourse.title}</AstryxLink>
+            named ? (
+              <AstryxLink href={nodeHref(named.id)}>{named.title}</AstryxLink>
             ) : (
-              <Text type="supporting">Create a course first</Text>
+              <Text type="supporting">Create a goal first</Text>
             ),
           )}
         </ol>

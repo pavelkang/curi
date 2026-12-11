@@ -1,9 +1,10 @@
 "use client";
 
-// Flat Studio shell: a folder-tree sidebar on the left, the page on the
-// right. No cards. The layout preserves this component (and therefore
-// the StudioProvider state) across navigation between Studio pages,
-// which is what makes standalone lesson pages work in demo mode.
+// Flat Studio shell: a node list sidebar on the left, the page on the
+// right. No cards. Goals first, then plain nodes; drafts are labelled
+// inline. The layout preserves this component (and therefore the
+// StudioProvider state) across navigation between Studio pages, which
+// is what makes standalone node pages work in demo mode.
 // See lib/studio-store.tsx for the demo browser store.
 //
 // Hydration: the sidebar reads the browser-local demo store, which the
@@ -32,44 +33,52 @@ export default function StudioShell({ children }: { children: React.ReactNode })
   const router = useRouter();
   const [mounted, setMounted] = useState(false);
   useEffect(() => setMounted(true), []);
-  const [collapsedCourses, setCollapsedCourses] = useState<string[]>([]);
-  const [collapsedSections, setCollapsedSections] = useState<string[]>([]);
+  const [becomingCreator, setBecomingCreator] = useState(false);
+  const [creatorError, setCreatorError] = useState("");
 
-  const toggle = (list: string[], id: string, set: (v: string[]) => void) =>
-    set(list.includes(id) ? list.filter((x) => x !== id) : [...list, id]);
+  const goals = studio.ownNodes.filter((n) => n.is_goal);
+  const plainNodes = studio.ownNodes.filter((n) => !n.is_goal);
+  const draftCount = studio.ownNodes.filter((n) => !n.published).length;
 
-  // Same count as the Offline drafts queue (components/
-  // OfflineDraftsQueue.tsx): a published course is NOT a draft, and
-  // neither are its lessons. The sidebar used to count every course
-  // and lesson, so it read "2" while the queue said "No offline
-  // drafts yet." — same filter here, so the two can never disagree.
-  const draftCourses = studio.courses.filter((c) => !c.published);
-  const draftLessons = studio.lessons.filter((l) => {
-    const course = studio.courseOfLesson(l);
-    return !course || !course.published;
-  });
-  const draftCount = draftCourses.length + draftLessons.length;
-
-  // Compact get-started progress, shown on course/lesson pages too —
-  // the full checklist only exists on /studio, and it vanished once
-  // the teacher went deeper. Same count as the checklist itself.
-  const inCourseOrLesson = pathname.startsWith("/studio/courses");
-  const checklistSteps = computeChecklistSteps(studio.courses, studio.lessons, studio.previewDone);
+  // Compact get-started progress, shown on node pages too — the full
+  // checklist only exists on /studio, and it vanished once the
+  // teacher went deeper. Same count as the checklist itself.
+  const inNodePage = pathname.startsWith("/studio/nodes");
+  const checklistSteps = computeChecklistSteps(studio.ownNodes, studio.previewDone);
   const checklistDone = checklistDoneCount(checklistSteps);
+  const canCreate = studio.demoMode || Boolean(studio.userId && studio.isCreator);
 
-  const onCreateCourse = async () => {
-    const course = await studio.createCourse();
-    router.push(`/studio/courses/${course.id}`);
+  const onCreate = async (isGoal: boolean) => {
+    const node = await studio.createNode(isGoal);
+    router.push(`/studio/nodes/${node.id}`);
   };
-  const onCreateSection = async (courseId: string) => {
-    await studio.createSection(courseId);
-    setCollapsedCourses((c) => c.filter((x) => x !== courseId));
+
+  const onBecomeCreator = async () => {
+    setBecomingCreator(true);
+    setCreatorError("");
+    try {
+      await studio.becomeCreator();
+    } catch (e) {
+      setCreatorError(e instanceof Error ? e.message : "Could not enable creator mode.");
+    } finally {
+      setBecomingCreator(false);
+    }
   };
-  const onCreateLesson = async (courseId: string, sectionId: string) => {
-    const lesson = await studio.createLesson(sectionId);
-    setCollapsedCourses((c) => c.filter((x) => x !== courseId));
-    setCollapsedSections((s) => s.filter((x) => x !== sectionId));
-    router.push(`/studio/courses/${courseId}/lessons/${lesson.id}`);
+
+  const nodeLink = (id: string, title: string, published: boolean) => {
+    const href = `/studio/nodes/${id}`;
+    return (
+      <Link
+        key={id}
+        href={href}
+        className={`block truncate rounded px-1 py-1 text-sm hover:text-accent ${
+          pathname === href ? "bg-accent-muted font-medium text-accent" : "text-primary"
+        }`}
+      >
+        {title}
+        {!published && <span className="text-secondary"> · draft</span>}
+      </Link>
+    );
   };
 
   return (
@@ -84,15 +93,18 @@ export default function StudioShell({ children }: { children: React.ReactNode })
               Offline drafts: {draftCount}
             </Link>
           )}
-          {mounted && inCourseOrLesson && (studio.demoMode || (studio.userId && studio.isCreator)) && (
+          {mounted && inNodePage && canCreate && (
             <Text type="supporting">
               <Link href="/studio">
                 Get started: {checklistDone} of {CHECKLIST_TOTAL} done
               </Link>
             </Text>
           )}
-          {mounted && (studio.demoMode || (studio.userId && studio.isCreator)) && (
-            <Button label="+ Course" variant="primary" size="sm" onClick={onCreateCourse} />
+          {mounted && canCreate && (
+            <div className="flex flex-wrap gap-2">
+              <Button label="+ Goal" variant="primary" size="sm" onClick={() => void onCreate(true)} />
+              <Button label="+ Node" variant="secondary" size="sm" onClick={() => void onCreate(false)} />
+            </div>
           )}
         </VStack>
 
@@ -103,76 +115,37 @@ export default function StudioShell({ children }: { children: React.ReactNode })
             <Link href="/auth">Sign in</Link> to use the Studio.
           </Text>
         ) : !studio.demoMode && !studio.isCreator ? (
-          <Text type="supporting">Your account is not flagged as a creator yet.</Text>
+          <VStack gap={2}>
+            <Text type="supporting">
+              Creator mode is open: turn it on to build goals and nodes.
+            </Text>
+            <Button
+              label={becomingCreator ? "Turning on…" : "Become a creator"}
+              variant="primary"
+              size="sm"
+              isDisabled={becomingCreator}
+              onClick={() => void onBecomeCreator()}
+            />
+            {creatorError && <p className="text-sm text-error">{creatorError}</p>}
+          </VStack>
         ) : (
-          <nav aria-label="Courses" className="mt-4 space-y-1">
-            {studio.courses.map((course) => {
-              const courseCollapsed = collapsedCourses.includes(course.id);
-              const courseSections = studio.sectionsFor(course.id);
-              const courseHref = `/studio/courses/${course.id}`;
-              return (
-                <div key={course.id}>
-                  <div className="flex items-center gap-1">
-                    <button
-                      type="button"
-                      aria-label={courseCollapsed ? `Expand ${course.title}` : `Collapse ${course.title}`}
-                      onClick={() => toggle(collapsedCourses, course.id, setCollapsedCourses)}
-                      className="w-6 shrink-0 text-center text-secondary hover:text-accent"
-                    >
-                      {courseCollapsed ? "▸" : "▾"}
-                    </button>
-                    <Link
-                      href={courseHref}
-                      className={`flex-1 truncate rounded px-1 py-1 text-sm font-semibold hover:text-accent ${
-                        pathname === courseHref ? "bg-accent-muted text-accent" : "text-primary"
-                      }`}
-                    >
-                      {course.title}
-                    </Link>
-                    <Button label="+ Section" variant="ghost" size="sm" onClick={() => void onCreateSection(course.id)} />
-                  </div>
-                  {!courseCollapsed &&
-                    courseSections.map((section) => {
-                      const sectionCollapsed = collapsedSections.includes(section.id);
-                      const sectionLessons = studio.lessonsFor(section.id);
-                      return (
-                        <div key={section.id} className="ml-7">
-                          <div className="flex items-center gap-1">
-                            <button
-                              type="button"
-                              aria-label={sectionCollapsed ? `Expand ${section.title}` : `Collapse ${section.title}`}
-                              onClick={() => toggle(collapsedSections, section.id, setCollapsedSections)}
-                              className="w-6 shrink-0 text-center text-secondary hover:text-accent"
-                            >
-                              {sectionCollapsed ? "▸" : "▾"}
-                            </button>
-                            <span className="flex-1 truncate px-1 py-1 text-sm text-primary">{section.title}</span>
-                            <Button label="+ Lesson" variant="ghost" size="sm" onClick={() => void onCreateLesson(course.id, section.id)} />
-                          </div>
-                          {!sectionCollapsed &&
-                            sectionLessons.map((lesson) => {
-                              const lessonHref = `/studio/courses/${course.id}/lessons/${lesson.id}`;
-                              return (
-                                <Link
-                                  key={lesson.id}
-                                  href={lessonHref}
-                                  className={`ml-7 block truncate rounded px-1 py-1 text-sm hover:text-accent ${
-                                    pathname === lessonHref ? "bg-accent-muted font-medium text-accent" : "text-secondary"
-                                  }`}
-                                >
-                                  {lesson.title}
-                                </Link>
-                              );
-                            })}
-                        </div>
-                      );
-                    })}
-                </div>
-              );
-            })}
-            {studio.courses.length === 0 && (
-              <Text type="supporting">No courses yet.</Text>
-            )}
+          <nav aria-label="Your nodes" className="mt-4 space-y-3">
+            <div>
+              <Text weight="semibold">Goals</Text>
+              {goals.length === 0 ? (
+                <Text type="supporting">No goals yet.</Text>
+              ) : (
+                goals.map((n) => nodeLink(n.id, n.title, n.published))
+              )}
+            </div>
+            <div>
+              <Text weight="semibold">Nodes</Text>
+              {plainNodes.length === 0 ? (
+                <Text type="supporting">No nodes yet.</Text>
+              ) : (
+                plainNodes.map((n) => nodeLink(n.id, n.title, n.published))
+              )}
+            </div>
           </nav>
         )}
       </aside>

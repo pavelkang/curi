@@ -1,28 +1,17 @@
 "use client";
 
-// Standalone lesson page: ONLY this lesson. No course editor, no
-// section editor, no cards around it — title at the top, then blocks
-// separated by plain dividers. Rename is the title input itself.
-// "Move to section" moves the lesson to another section in the same
-// course (end of that section); Move up / Move down reorder it inside
-// its current section.
-//
-// Saving: edits autosave 1 s after the last change, and "Save
-// lesson" saves now — so a block, a take or a rename can no longer
-// vanish on reload or navigation. The page still shows whether
-// there are unsaved changes, and leaving with unsaved changes warns
-// first (beforeunload). Limit: a reload inside the 1 s autosave
-// window can still lose the last keystroke; beforeunload warns then.
-// Course title / description use the same "Unsaved changes" /
-// "Saved." wording on the course page; section renames save on blur
-// (or Enter) and show "Saved." next to the field.
+// Node content editor: title + blocks, autosave 1 s after the last
+// change, "Save" saves now, leaving with unsaved changes warns first
+// (beforeunload). Adapted from the pre-port lesson editor; the block
+// model is unchanged. References blocks are render-only here
+// (decision D8) and are preserved verbatim on save — parseContent
+// knows the kind and this editor never rewrites their items.
 //
 // Video in demo mode: a picked file or a recorded take is saved in
-// this browser (IndexedDB, lib/local-video.ts) and plays in the
-// lesson player. Mux fields live behind one collapsed "Advanced video
-// settings" section, in plain words.
+// this browser (IndexedDB, lib/local-video.ts). Live mode uploads go
+// to Mux; the upload passthrough still sends the node id under the
+// `lessonId` field until workstream E renames the Mux routes.
 
-import { useParams } from "next/navigation";
 import dynamic from "next/dynamic";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useStudio } from "@/lib/studio-store";
@@ -33,7 +22,7 @@ const WhiteboardEditor = dynamic(() => import("@/components/WhiteboardEditor"), 
 const WhiteboardRecorder = dynamic(() => import("@/components/WhiteboardRecorder"), { ssr: false });
 import {
   emptyContent, newId,
-  type LessonBlock, type LessonContent,
+  type LessonBlock, type Node, type NodeContent,
 } from "@/lib/content";
 import { deleteLocalVideo, getLocalVideoUrl, LOCAL_VIDEO_NOTE, saveLocalVideo } from "@/lib/local-video";
 import { renderMarkdown } from "@/lib/markdown";
@@ -43,8 +32,6 @@ import { IconButton } from "@astryxdesign/core/IconButton";
 import { Trash2 } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
-import { Selector } from "@astryxdesign/core/Selector";
-import { Link as AstryxLink } from "@astryxdesign/core/Link";
 import { Text } from "@astryxdesign/core/Text";
 import { VStack } from "@astryxdesign/core/VStack";
 
@@ -80,59 +67,38 @@ function LocalTakePreview({ videoId, onRemove }: { videoId: string; onRemove: ()
   );
 }
 
-export default function StudioLessonPage() {
-  const params = useParams();
-  const courseId = String(params.courseId);
-  const lessonId = String(params.lessonId);
+export default function NodeContentEditor({ node }: { node: Node }) {
   const studio = useStudio();
-  const lesson = studio.lessons.find((l) => l.id === lessonId);
-  const section = lesson ? studio.sections.find((s) => s.id === lesson.section_id) : undefined;
-  const courseSections = studio.sectionsFor(courseId);
+  const nodeId = node.id;
 
   const [title, setTitle] = useState("");
-  const [content, setContent] = useState<LessonContent>(emptyContent());
+  const [content, setContent] = useState<NodeContent>(emptyContent());
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
   const [uploadStatus, setUploadStatus] = useState("");
   const syncedRef = useRef("");
   const savedRef = useRef("");
-  // State (not just the ref) so the first sync re-renders and the
-  // "Unsaved changes" indicator clears once the lesson has loaded.
   const [syncedId, setSyncedId] = useState("");
-  // Block index currently in record-whiteboard mode, or null. While
-  // it is open the inline whiteboard editor is hidden — two editors
-  // on the same snapshot would fight over it.
-  // NOTE: this hook MUST stay above the early returns below. It was
-  // added after them (whiteboard work, 2026-11-11) and React threw
-  // "Rendered more hooks than during the previous render" (#310):
-  // the first render returns early with 15 hooks, the next renders
-  // 16, and the whole lesson page dies. All hooks live up here.
   const [recordingWhiteboard, setRecordingWhiteboard] = useState<number | null>(null);
-  // Local mounted flag, not the store's `hydrated` — see StudioShell.
   const [mounted, setMounted] = useState(false);
   useEffect(() => setMounted(true), []);
 
   useEffect(() => {
-    if (!studio.demoMode) void studio.ensureLessonLoaded(lessonId);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [lessonId]);
-
-  useEffect(() => {
-    if (lesson && syncedRef.current !== lesson.id) {
-      setTitle(lesson.title);
-      setContent(lesson.content);
-      savedRef.current = JSON.stringify({ title: lesson.title, content: lesson.content });
-      syncedRef.current = lesson.id;
-      setSyncedId(lesson.id);
+    if (syncedRef.current !== node.id) {
+      setTitle(node.title);
+      setContent(node.content);
+      savedRef.current = JSON.stringify({ title: node.title, content: node.content });
+      syncedRef.current = node.id;
+      setSyncedId(node.id);
     }
-  }, [lesson]);
+  }, [node]);
 
   // Unsaved changes: title/content differ from the last saved state.
   // Warn on reload / close; in-app navigation has no reliable guard
   // in Next, so autosave (below) is the guard there.
   const dirty =
     mounted &&
-    syncedId === lessonId &&
+    syncedId === nodeId &&
     JSON.stringify({ title, content }) !== savedRef.current;
   useEffect(() => {
     if (!dirty) return;
@@ -152,13 +118,13 @@ export default function StudioLessonPage() {
   // Trims the title like Save does, so the dirty check clears.
   const commit = useCallback(async () => {
     const { title: t, content: c } = latestRef.current;
-    const savedTitle = t.trim() || lesson?.title || "Untitled lesson";
+    const savedTitle = t.trim() || node.title || (node.is_goal ? "Untitled goal" : "Untitled node");
     if (JSON.stringify({ title: savedTitle, content: c }) === savedRef.current) return;
-    await studio.saveLesson(lessonId, savedTitle, c);
+    await studio.saveNodeContent(nodeId, savedTitle, c);
     savedRef.current = JSON.stringify({ title: savedTitle, content: c });
     setTitle(savedTitle);
     setStatus("Saved.");
-  }, [lessonId, lesson?.title, studio]);
+  }, [nodeId, node.title, node.is_goal, studio]);
 
   // Autosave 1 s after the last edit: blocks, takes and renames are
   // committed without an explicit Save, so they survive reload and
@@ -169,16 +135,11 @@ export default function StudioLessonPage() {
     return () => window.clearTimeout(timer);
   }, [dirty, commit]);
 
-  if (!mounted) return <Text type="supporting">Loading…</Text>;
-  if (!studio.demoMode && !studio.userId) return <Text>Please sign in to use the Studio.</Text>;
-  if (!lesson) return <Text>Lesson not found.</Text>;
-
-  const group = section ? studio.lessonsFor(section.id) : [];
-  const idx = group.findIndex((l) => l.id === lessonId);
+  if (!mounted) return <Text type="supporting">Loading editor…</Text>;
 
   const save = async () => {
-    const savedTitle = title.trim() || lesson.title;
-    await studio.saveLesson(lessonId, savedTitle, content);
+    const savedTitle = title.trim() || node.title;
+    await studio.saveNodeContent(nodeId, savedTitle, content);
     savedRef.current = JSON.stringify({ title: savedTitle, content });
     setTitle(savedTitle);
     // A quiz question with no correct answer chosen yet is still
@@ -242,7 +203,7 @@ export default function StudioLessonPage() {
       const res = await fetch("/api/mux/uploads", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ lessonId }),
+        body: JSON.stringify({ lessonId: nodeId }),
       });
       if (!res.ok) throw new Error(`Upload creation failed (${res.status}): ${await res.text()}`);
       const { uploadUrl } = (await res.json()) as { uploadUrl: string; uploadId: string };
@@ -270,7 +231,7 @@ export default function StudioLessonPage() {
 
   // A whiteboard recording, saved as a NEW video block right after
   // the whiteboard it was recorded from — drawing and talk stay
-  // paired, in lesson order. Demo mode: local take in this browser.
+  // paired, in block order. Demo mode: local take in this browser.
   // Live mode: Mux direct upload, same as a file upload; playback
   // appears once Mux processes it and the webhook stores the id.
   const attachWhiteboardTake = async (blockIndex: number, blob: Blob) => {
@@ -290,7 +251,7 @@ export default function StudioLessonPage() {
       const res = await fetch("/api/mux/uploads", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ lessonId }),
+        body: JSON.stringify({ lessonId: nodeId }),
       });
       if (!res.ok) throw new Error(`Upload creation failed (${res.status}): ${await res.text()}`);
       const { uploadUrl } = (await res.json()) as { uploadUrl: string; uploadId: string };
@@ -321,14 +282,9 @@ export default function StudioLessonPage() {
   return (
     <VStack gap={6}>
       <VStack gap={3}>
-        {/* Select-all while the lesson still has its default title, so
-            click-and-type replaces "Untitled lesson" instead of
-            appending to it (lib/title-input.ts). Selection only, no
-            value change — autosave / blur-commit still store exactly
-            what was typed. */}
-        <div {...titleFocusHandlers("Untitled lesson")}>
+        <div {...titleFocusHandlers(node.is_goal ? "Untitled goal" : "Untitled node")}>
           <Input
-            label="Lesson title"
+            label={node.is_goal ? "Goal title" : "Node title"}
             value={title}
             onChange={(e) => { setTitle(e.target.value); setStatus(""); }}
             onBlur={() => void commit()}
@@ -336,31 +292,11 @@ export default function StudioLessonPage() {
           />
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Text type="supporting">Move to section</Text>
-          <Selector
-            label="Move to section"
-            isLabelHidden
-            value={lesson.section_id}
-            onChange={(v) => { void studio.moveLesson(lessonId, v); setStatus(""); }}
-            options={courseSections.map((s) => ({ value: s.id, label: s.title }))}
-            width={220}
-          />
-          <Button label="Move up" variant="secondary" size="sm" disabled={idx <= 0} onClick={() => void studio.reorderLesson(lessonId, -1)}>↑</Button>
-          <Button label="Move down" variant="secondary" size="sm" disabled={idx < 0 || idx >= group.length - 1} onClick={() => void studio.reorderLesson(lessonId, 1)}>↓</Button>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
           <Button label="+ Video block" variant="secondary" onClick={() => addBlock("video")} />
           <Button label="+ Whiteboard block" variant="secondary" onClick={() => addBlock("whiteboard")} />
           <Button label="+ Markdown block" variant="secondary" onClick={() => addBlock("markdown")} />
           <Button label="+ Quiz block" variant="secondary" onClick={() => addBlock("quiz")} />
-          <Button label="Save lesson" onClick={() => void save()} />
-          <AstryxLink
-            href={`/courses/${courseId}/lessons/${lessonId}`}
-            target="_blank"
-            onClick={() => studio.setPreviewDone(true)}
-          >
-            Preview as learner (new tab) ↗
-          </AstryxLink>
+          <Button label="Save" onClick={() => void save()} />
           {dirty ? (
             <Text weight="semibold">Unsaved changes</Text>
           ) : (
@@ -420,7 +356,7 @@ export default function StudioLessonPage() {
                 <Text type="supporting">{studio.demoMode ? LOCAL_VIDEO_NOTE : "Uploads for processing. Playback appears in a few minutes."}</Text>
               </div>
               {uploadStatus && <Text type="supporting">{uploadStatus}</Text>}
-              <Recorder lessonId={lesson.id} onLocalVideo={studio.demoMode ? (blob) => void attachTake(bi, blob) : undefined} />
+              <Recorder lessonId={node.id} onLocalVideo={studio.demoMode ? (blob) => void attachTake(bi, blob) : undefined} />
               <details className="rounded-lg border border-border px-4 py-3">
                 <summary className="cursor-pointer text-sm font-semibold text-primary">Advanced video settings</summary>
                 <div className="space-y-3 pt-3">
@@ -435,7 +371,7 @@ export default function StudioLessonPage() {
                       onChange={(e) => updateBlock(bi, { caption_text: e.target.value })}
                     />
                   </div>
-                  <Text type="supporting">Captions here stay in this lesson; they are not sent to Mux.</Text>
+                  <Text type="supporting">Captions here stay in this node; they are not sent to Mux.</Text>
                 </div>
               </details>
             </div>
@@ -533,13 +469,33 @@ export default function StudioLessonPage() {
               }} />
             </div>
           )}
+
+          {block.kind === "references" && (
+            <div className="space-y-2">
+              <Text type="supporting">
+                References are read-only in the editor for now; they are kept as-is when you save.
+              </Text>
+              <ul className="space-y-1">
+                {block.items.map((item) => (
+                  <li key={item.id} className="text-sm">
+                    <a href={item.url} target="_blank" rel="noreferrer" className="text-accent hover:underline">
+                      {item.preview ?? item.url}
+                    </a>
+                  </li>
+                ))}
+                {block.items.length === 0 && (
+                  <li className="text-sm text-secondary">No references in this block.</li>
+                )}
+              </ul>
+            </div>
+          )}
         </section>
       ))}
       </div>
 
       {content.blocks.length > 0 && (
         <div className="flex flex-wrap items-center gap-3 border-t border-border pt-6">
-          <Button label="Save lesson" onClick={() => void save()} />
+          <Button label="Save" onClick={() => void save()} />
           {dirty ? (
             <Text weight="semibold">Unsaved changes</Text>
           ) : (
