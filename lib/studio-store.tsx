@@ -1,15 +1,20 @@
 "use client";
 
-// Shared Studio store: one flat source of truth for courses, sections,
-// lessons, and section dependencies across all Studio routes.
+// Shared Studio store: one flat source of truth for nodes and
+// prerequisite edges across all Studio routes (nodes schema,
+// 2026-11-20 redesign; port plan 2026-12-11).
 //
-// Why this exists: the old Studio kept everything in one page component,
-// so a standalone lesson route would have lost demo-created courses.
-// Demo mode now lives here (React context) AND in browser localStorage,
-// demo mode only, so demo courses survive navigation and reloads in
-// this browser. Live mode never touches that store: it loads/saves via
-// Supabase directly, with RLS as the enforcement layer, exactly as
-// the old Studio did. Demo data is never claimed to be in Supabase.
+// Demo mode (Supabase env unset) lives here (React context) AND in
+// browser localStorage, so demo nodes survive navigation and reloads
+// in this browser. Live mode never touches that store: it loads/saves
+// via lib/nodes-api.ts, with RLS as the enforcement layer. Demo data
+// is never claimed to be in Supabase.
+//
+// Demo contract (shared with the student flows, workstream B): the
+// context exposes { hydrated, nodes, edges, previewDone,
+// setPreviewDone } where nodes are full Node rows (content included)
+// and edges are NodePrereq rows ({ node_id, prereq_id, created_at };
+// node_id depends on prereq_id — learn the prereq first).
 
 import {
   createContext, useCallback, useContext, useEffect, useMemo, useRef, useState,
@@ -19,39 +24,95 @@ import { createClient, isSupabaseConfigured } from "@/lib/supabase/client";
 import { readPreviewDone, writePreviewDone } from "@/lib/checklist";
 import {
   emptyContent, newId, parseContent,
-  type Course, type Lesson, type LessonBlock, type LessonContent, type Section, type SectionDependency,
+  type Course, type Lesson, type LessonBlock, type Node, type NodeContent,
+  type NodeListItem, type NodePrereq, type Section, type SectionDependency,
 } from "@/lib/content";
+import { buildGraph, unpublishedInClosure, wouldCreateCycle, type NodeGraph } from "@/lib/graph";
+import * as api from "@/lib/nodes-api";
 export const demoMode = !isSupabaseConfigured;
 
 // Demo seeding was removed 2026-11-03 (Kai: nuke demo courses, we are
-// in building-MVP mode). The demo store starts EMPTY. Old browser
-// snapshots that still contain the demo course are filtered on load.
-const NUKED_IDS = new Set(["demo-course", "demo-section-1", "demo-section-2", "demo-lesson-1", "demo-lesson-2", "demo-lesson-3", "demo-dep-1"]);
-const DEMO_STORAGE_KEY = "curi-studio-demo-v1";
+// in building-MVP mode). The demo store starts EMPTY.
+const DEMO_STORAGE_KEY = "curi-studio-demo-v2";
+const DEMO_STORAGE_KEY_V1 = "curi-studio-demo-v1";
 // One honest line, used everywhere demo storage is described:
 // the demo store IS saved — in this browser only.
 export const DEMO_STORE_NOTE = "Saved in this browser only";
 
 type DemoSnapshot = {
-  courses: Course[];
-  sections: Section[];
-  lessons: Lesson[];
-  deps: SectionDependency[];
+  nodes: Node[];
+  edges: NodePrereq[];
 };
 
 function isValidSnapshot(v: unknown): v is DemoSnapshot {
   if (!v || typeof v !== "object") return false;
   const s = v as Record<string, unknown>;
-  return Array.isArray(s.courses) && Array.isArray(s.sections) && Array.isArray(s.lessons) && Array.isArray(s.deps);
+  return Array.isArray(s.nodes) && Array.isArray(s.edges);
 }
 
-// Renumber one section's lessons 0..n in the order they appear in the
-// list, after the caller has already placed the moved lesson where it
-// belongs (at the end of its new section, or swapped with a neighbour).
-function renumberSection(all: Lesson[], sectionId: string): Lesson[] {
-  let pos = 0;
-  return all.map((l) => (l.section_id === sectionId ? { ...l, position: pos++ } : l));
+// One-time migration of a v1 demo snapshot (courses/sections/lessons)
+// into nodes shape, so demo work in this browser is not lost in the
+// port: a course becomes a goal node (description → summary, empty
+// content), a lesson becomes a node with its content, and every
+// lesson becomes a prerequisite of its course-goal. Sections and
+// section dependencies have no nodes equivalent and are dropped;
+// ordering becomes prerequisite edges.
+function migrateV1Snapshot(v: unknown): DemoSnapshot | null {
+  if (!v || typeof v !== "object") return null;
+  const s = v as Record<string, unknown>;
+  if (!Array.isArray(s.courses) || !Array.isArray(s.sections) || !Array.isArray(s.lessons)) {
+    return null;
+  }
+  const now = new Date().toISOString();
+  const nodes: Node[] = [];
+  const edges: NodePrereq[] = [];
+  const courseOfSection = new Map<string, string>();
+  for (const sec of s.sections as Array<Record<string, unknown>>) {
+    if (typeof sec.id === "string" && typeof sec.course_id === "string") {
+      courseOfSection.set(sec.id, sec.course_id);
+    }
+  }
+  for (const c of s.courses as Array<Record<string, unknown>>) {
+    if (typeof c.id !== "string") continue;
+    nodes.push({
+      id: c.id,
+      title: typeof c.title === "string" ? c.title : "Untitled goal",
+      summary: typeof c.description === "string" ? c.description.slice(0, 500) : null,
+      content: emptyContent(),
+      published: Boolean(c.published),
+      is_goal: true,
+      creator_id: "demo",
+      created_at: typeof c.created_at === "string" ? c.created_at : now,
+      updated_at: now,
+    });
+  }
+  const goalIds = new Set(nodes.map((n) => n.id));
+  for (const l of s.lessons as Array<Record<string, unknown>>) {
+    if (typeof l.id !== "string") continue;
+    nodes.push({
+      id: l.id,
+      title: typeof l.title === "string" ? l.title : "Untitled node",
+      summary: null,
+      content: parseContent(l.content),
+      published: false,
+      is_goal: false,
+      creator_id: "demo",
+      created_at: now,
+      updated_at: now,
+    });
+    const courseId = typeof l.section_id === "string" ? courseOfSection.get(l.section_id) : undefined;
+    if (courseId && goalIds.has(courseId)) {
+      edges.push({ node_id: courseId, prereq_id: l.id, created_at: now });
+    }
+  }
+  return { nodes, edges };
 }
+
+export type NodeSettingsPatch = Partial<{
+  title: string;
+  summary: string | null;
+  is_goal: boolean;
+}>;
 
 export type StudioContextValue = {
   demoMode: boolean;
@@ -59,33 +120,61 @@ export type StudioContextValue = {
   userId: string | null;
   isCreator: boolean;
   error: string;
-  courses: Course[];
-  sections: Section[];
-  lessons: Lesson[];
-  deps: SectionDependency[];
-  sectionsFor: (courseId: string) => Section[];
-  lessonsFor: (sectionId: string) => Lesson[];
-  courseOfLesson: (lesson: Lesson) => Course | undefined;
-  createCourse: () => Promise<Course>;
-  createSection: (courseId: string) => Promise<Section>;
-  createLesson: (sectionId: string) => Promise<Lesson>;
-  renameCourse: (courseId: string, title: string, description: string | null) => Promise<void>;
-  renameSection: (sectionId: string, title: string) => Promise<void>;
-  saveLesson: (lessonId: string, title: string, content: LessonContent) => Promise<void>;
-  moveLesson: (lessonId: string, targetSectionId: string) => Promise<void>;
-  reorderLesson: (lessonId: string, dir: -1 | 1) => Promise<void>;
-  togglePublish: (courseId: string) => Promise<void>;
-  addDependency: (courseId: string, fromSectionId: string, toSectionId: string) => Promise<void>;
-  ensureCourseLoaded: (courseId: string) => Promise<void>;
-  ensureLessonLoaded: (lessonId: string) => Promise<string | null>;
+  /** Full nodes (content included): own nodes, plus any node loaded
+   *  by id. In demo mode this is every demo node. */
+  nodes: Node[];
+  /** Own nodes only (the Studio list), goals first handled by UI. */
+  ownNodes: Node[];
+  /** Every node visible to the caller (own + others' published),
+   *  list shape — the prerequisite picker's candidate pool. */
+  visibleNodes: NodeListItem[];
+  edges: NodePrereq[];
+  graph: NodeGraph;
+  nodeById: (id: string) => Node | undefined;
+  createNode: (isGoal: boolean) => Promise<Node>;
+  updateNodeSettings: (nodeId: string, patch: NodeSettingsPatch) => Promise<void>;
+  saveNodeContent: (nodeId: string, title: string, content: NodeContent) => Promise<void>;
+  deleteNode: (nodeId: string) => Promise<void>;
+  setNodePublished: (nodeId: string, published: boolean) => Promise<void>;
+  /** Own unpublished nodes in this node's closure (incl. itself) —
+   *  what a publish-closure confirm lists before flipping them. */
+  unpublishedClosure: (nodeId: string) => NodeListItem[];
+  /** Publish this node plus its own unpublished prerequisites. */
+  publishClosure: (nodeId: string) => Promise<number>;
+  /** Add "nodeId depends on prereqId". Throws with the cycle message
+   *  (pre-check) or the DB error verbatim (loop trigger, duplicate). */
+  addPrereq: (nodeId: string, prereqId: string) => Promise<void>;
+  removePrereq: (nodeId: string, prereqId: string) => Promise<void>;
+  /** Open self-serve creator onboarding via set_creator_mode (D5). */
+  becomeCreator: () => Promise<void>;
+  ensureNodeLoaded: (nodeId: string) => Promise<void>;
   // Checklist step 4 (Preview as learner) is manual and lives here so
   // the full checklist and the sidebar progress indicator share it.
   previewDone: boolean;
   setPreviewDone: (done: boolean) => void;
-  // The course the checklist names/links to: the last-touched one
-  // (see lib/checklist.ts relevantCourse). Null until anything is
-  // touched; the checklist then falls back to the first course.
-  lastCourseId: string | null;
+  // The node the checklist names/links to: the last-touched one
+  // (see lib/checklist.ts relevantNode). Null until anything is
+  // touched; the checklist then falls back to the first goal.
+  lastNodeId: string | null;
+  // --- Legacy compat for the pre-port student pages -----------------
+  // Workstream B (PR #5) rewrites app/page.tsx, CourseDetail, and
+  // LessonDetail onto nodes and deletes these. Until B merges, the
+  // old pages still read these fields, so they stay as empty arrays
+  // to keep this branch typechecking. Do not build new code on them.
+  /** @deprecated Pre-port student pages only; removed when B merges. */
+  courses: Course[];
+  /** @deprecated Pre-port student pages only; removed when B merges. */
+  sections: Section[];
+  /** @deprecated Pre-port student pages only; removed when B merges. */
+  lessons: Lesson[];
+  /** @deprecated Pre-port student pages only; removed when B merges. */
+  deps: SectionDependency[];
+  /** @deprecated Pre-port student pages only; removed when B merges. */
+  sectionsFor: (courseId: string) => Section[];
+  /** @deprecated Pre-port student pages only; removed when B merges. */
+  lessonsFor: (sectionId: string) => Lesson[];
+  /** @deprecated Pre-port student pages only; removed when B merges. */
+  courseOfLesson: (lesson: Lesson) => Course | undefined;
 };
 
 const StudioContext = createContext<StudioContextValue | null>(null);
@@ -96,44 +185,64 @@ export function useStudio(): StudioContextValue {
   return ctx;
 }
 
+function stripContent(node: Node): NodeListItem {
+  return {
+    id: node.id, title: node.title, summary: node.summary,
+    published: node.published, is_goal: node.is_goal,
+    creator_id: node.creator_id, created_at: node.created_at,
+    updated_at: node.updated_at,
+  };
+}
+
 export function StudioProvider({ children }: { children: ReactNode }) {
   const [hydrated, setHydrated] = useState(false);
   const [userId, setUserId] = useState<string | null>(demoMode ? "demo" : null);
   const [isCreator, setIsCreator] = useState(demoMode);
   const [error, setError] = useState("");
-  const [courses, setCourses] = useState<Course[]>([]);
-  const [sections, setSections] = useState<Section[]>([]);
-  const [lessons, setLessons] = useState<Lesson[]>([]);
-  const [deps, setDeps] = useState<SectionDependency[]>([]);
-  const [loadedCourseIds, setLoadedCourseIds] = useState<string[]>([]);
+  const [nodes, setNodes] = useState<Node[]>([]);
+  // Live mode only; in demo mode visibleNodes is derived from nodes
+  // below (everything in the demo store is own and visible).
+  const [liveVisibleNodes, setVisibleNodes] = useState<NodeListItem[]>([]);
+  const [edges, setEdges] = useState<NodePrereq[]>([]);
   // Lazy initializer: the provider is client-only, so window exists.
   const [previewDone, setPreviewDoneState] = useState<boolean>(() => readPreviewDone());
   const setPreviewDone = useCallback((done: boolean) => {
     setPreviewDoneState(done);
     writePreviewDone(done);
   }, []);
-  // Last-touched course, for the checklist's naming rule (see
+  // Last-touched node, for the checklist's naming rule (see
   // lib/checklist.ts). Written to localStorage on every touch so it
   // survives reloads, not just in-memory state.
-  const LAST_COURSE_KEY = "curi-studio-last-course-v1";
-  const [lastCourseId, setLastCourseId] = useState<string | null>(() => {
+  const LAST_NODE_KEY = "curi-studio-last-node-v1";
+  const [lastNodeId, setLastNodeId] = useState<string | null>(() => {
     try {
-      return window.localStorage.getItem(LAST_COURSE_KEY);
+      return window.localStorage.getItem(LAST_NODE_KEY);
     } catch {
       return null;
     }
   });
-  const touchCourse = useCallback((courseId: string) => {
-    setLastCourseId(courseId);
+  const touchNode = useCallback((nodeId: string) => {
+    setLastNodeId(nodeId);
     try {
-      window.localStorage.setItem(LAST_COURSE_KEY, courseId);
+      window.localStorage.setItem(LAST_NODE_KEY, nodeId);
     } catch {
       // Private mode / quota: in-memory only for this session.
     }
   }, []);
   const supabase = useMemo(() => createClient(), []);
-  const loadedRef = useRef<string[]>([]);
-  loadedRef.current = loadedCourseIds;
+  const nodesRef = useRef<Node[]>([]);
+  nodesRef.current = nodes;
+
+  const visibleNodes = useMemo<NodeListItem[]>(
+    () => (demoMode ? nodes.map(stripContent) : liveVisibleNodes),
+    [nodes, liveVisibleNodes],
+  );
+  const graph = useMemo(() => buildGraph(visibleNodes, edges), [visibleNodes, edges]);
+
+  const ownNodes = useMemo(
+    () => nodes.filter((n) => demoMode || (userId !== null && n.creator_id === userId)),
+    [nodes, userId],
+  );
 
   // Demo: restore the browser store once, after mount (never during
   // render, so the first paint matches and the seed is not written
@@ -142,18 +251,22 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     if (!demoMode) return;
     try {
       const raw = window.localStorage.getItem(DEMO_STORAGE_KEY);
-      if (raw) {
-        const parsed: unknown = JSON.parse(raw);
-        if (isValidSnapshot(parsed)) {
-          // Nuke any demo course that a previous version stored here.
-          setCourses(parsed.courses.filter((c) => !NUKED_IDS.has(c.id)));
-          setSections(parsed.sections.filter((s) => !NUKED_IDS.has(s.id) && !NUKED_IDS.has(s.course_id)));
-          setLessons(parsed.lessons.filter((l) => !NUKED_IDS.has(l.id) && !NUKED_IDS.has(l.section_id)));
-          setDeps(parsed.deps.filter((d) => !NUKED_IDS.has(d.id) && !NUKED_IDS.has(d.course_id)));
+      const parsed: unknown = raw ? JSON.parse(raw) : null;
+      if (isValidSnapshot(parsed)) {
+        setNodes(parsed.nodes.map((n) => ({ ...n, content: parseContent(n.content) })));
+        setEdges(parsed.edges);
+      } else {
+        // No v2 snapshot yet: migrate a v1 (courses) snapshot if one
+        // exists, so demo work survives the port.
+        const rawV1 = window.localStorage.getItem(DEMO_STORAGE_KEY_V1);
+        const migrated = rawV1 ? migrateV1Snapshot(JSON.parse(rawV1)) : null;
+        if (migrated) {
+          setNodes(migrated.nodes);
+          setEdges(migrated.edges);
         }
       }
     } catch {
-      // Corrupt snapshot: fall back to the demo seed.
+      // Corrupt snapshot: fall back to empty.
     }
     setHydrated(true);
   }, []);
@@ -162,371 +275,317 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!demoMode || !hydrated) return;
     try {
-      window.localStorage.setItem(DEMO_STORAGE_KEY, JSON.stringify({ courses, sections, lessons, deps }));
+      window.localStorage.setItem(DEMO_STORAGE_KEY, JSON.stringify({ nodes, edges }));
     } catch {
       // Private mode / quota: demo still works for this session.
     }
-  }, [demoMode, hydrated, courses, sections, lessons, deps]);
+  }, [hydrated, nodes, edges]);
 
-  // Live: auth + creator flag + course list.
+  // Live: auth + creator flag + visible graph + own nodes with
+  // content (checklist video/quiz detection and the editor need
+  // blocks; the visible list deliberately skips the jsonb).
+  const loadLive = useCallback(
+    async (uid: string) => {
+      const [profile, graphData, ownList] = await Promise.all([
+        api.fetchProfile(supabase, uid),
+        api.fetchGraph(supabase),
+        api.fetchOwnNodes(supabase, uid),
+      ]);
+      setIsCreator(Boolean(profile?.is_creator));
+      setVisibleNodes(graphData.nodes);
+      setEdges(graphData.edges);
+      const ownFull = await Promise.all(
+        ownList.map((n) => api.fetchNodeById(supabase, n.id)),
+      );
+      setNodes(ownFull.filter((n): n is Node => n !== null));
+    },
+    [supabase],
+  );
+
   useEffect(() => {
     if (demoMode) return;
     supabase.auth.getUser().then(async ({ data }) => {
       const user = data.user;
       setUserId(user?.id ?? null);
       if (user) {
-        const { data: profile } = await supabase.from("profiles").select("is_creator").eq("id", user.id).single();
-        setIsCreator(Boolean(profile?.is_creator));
-        const { data: courseData } = await supabase
-          .from("courses")
-          .select("id, creator_id, title, description, published, created_at")
-          .eq("creator_id", user.id)
-          .order("created_at", { ascending: false });
-        setCourses((courseData ?? []) as Course[]);
+        try {
+          await loadLive(user.id);
+        } catch (e) {
+          setError(e instanceof Error ? e.message : "Could not load Studio.");
+        }
       }
       setHydrated(true);
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const sectionsFor = useCallback(
-    (courseId: string) =>
-      sections.filter((s) => s.course_id === courseId).sort((a, b) => a.position - b.position),
-    [sections],
+  const nodeById = useCallback(
+    (id: string) => nodes.find((n) => n.id === id),
+    [nodes],
   );
 
-  const lessonsFor = useCallback(
-    (sectionId: string) =>
-      lessons.filter((l) => l.section_id === sectionId).sort((a, b) => a.position - b.position),
-    [lessons],
-  );
+  const mergeNode = useCallback((node: Node) => {
+    setNodes((prev) => {
+      const i = prev.findIndex((n) => n.id === node.id);
+      if (i === -1) return [node, ...prev];
+      const next = [...prev];
+      next[i] = node;
+      return next;
+    });
+    if (demoMode) return;
+    setVisibleNodes((prev) => {
+      const item = stripContent(node);
+      const i = prev.findIndex((n) => n.id === node.id);
+      if (i === -1) return [item, ...prev];
+      const next = [...prev];
+      next[i] = item;
+      return next;
+    });
+  }, []);
 
-  const courseOfLesson = useCallback(
-    (lesson: Lesson) => {
-      const section = sections.find((s) => s.id === lesson.section_id);
-      return section ? courses.find((c) => c.id === section.course_id) : undefined;
+  const ensureNodeLoaded = useCallback(
+    async (nodeId: string) => {
+      if (demoMode) return;
+      if (nodesRef.current.some((n) => n.id === nodeId)) return;
+      const node = await api.fetchNodeById(supabase, nodeId);
+      if (node) mergeNode(node);
     },
-    [sections, courses],
+    [supabase, mergeNode],
   );
 
-  const loadCourseDetailLive = useCallback(
-    async (courseId: string) => {
-      const { data: secData } = await supabase
-        .from("sections")
-        .select("id, course_id, title, position")
-        .eq("course_id", courseId)
-        .order("position", { ascending: true });
-      const secs = (secData ?? []) as Section[];
-      let les: Lesson[] = [];
-      if (secs.length > 0) {
-        const { data: lesData } = await supabase
-          .from("lessons")
-          .select("id, section_id, title, position, content")
-          .in("section_id", secs.map((s) => s.id))
-          .order("position", { ascending: true });
-        les = ((lesData ?? []) as Array<Lesson & { content: unknown }>).map((l) => ({
-          ...l,
-          content: parseContent(l.content),
-        }));
+  const createNode = useCallback(
+    async (isGoal: boolean): Promise<Node> => {
+      const title = isGoal ? "Untitled goal" : "Untitled node";
+      if (demoMode) {
+        const now = new Date().toISOString();
+        const node: Node = {
+          id: newId(), title, summary: null, content: emptyContent(),
+          published: false, is_goal: isGoal, creator_id: "demo",
+          created_at: now, updated_at: now,
+        };
+        mergeNode(node);
+        touchNode(node.id);
+        return node;
       }
-      const { data: depData } = await supabase
-        .from("section_dependencies")
-        .select("id, course_id, from_section_id, to_section_id")
-        .eq("course_id", courseId);
-      const secIds = new Set(secs.map((s) => s.id));
-      setSections((prev) => [...prev.filter((s) => s.course_id !== courseId), ...secs]);
-      setLessons((prev) => [...prev.filter((l) => !secIds.has(l.section_id)), ...les]);
-      setDeps((prev) => [...prev.filter((d) => d.course_id !== courseId), ...((depData ?? []) as SectionDependency[])]);
-      setLoadedCourseIds((prev) => (prev.includes(courseId) ? prev : [...prev, courseId]));
+      if (!userId) throw new Error("Not signed in");
+      try {
+        const node = await api.createNode(supabase, { creatorId: userId, title, isGoal });
+        mergeNode(node);
+        touchNode(node.id);
+        return node;
+      } catch (e) {
+        setError(e instanceof Error ? e.message : "Could not create node.");
+        throw e;
+      }
+    },
+    [supabase, userId, mergeNode, touchNode],
+  );
+
+  const updateNodeSettings = useCallback(
+    async (nodeId: string, patch: NodeSettingsPatch) => {
+      const existing = nodesRef.current.find((n) => n.id === nodeId);
+      if (!existing) return;
+      if (demoMode) {
+        mergeNode({ ...existing, ...patch, updated_at: new Date().toISOString() });
+        touchNode(nodeId);
+        return;
+      }
+      try {
+        const node = await api.updateNode(supabase, nodeId, patch);
+        mergeNode(node);
+        touchNode(nodeId);
+      } catch (e) {
+        setError(e instanceof Error ? e.message : "Could not save node.");
+        throw e;
+      }
+    },
+    [supabase, mergeNode, touchNode],
+  );
+
+  const saveNodeContent = useCallback(
+    async (nodeId: string, title: string, content: NodeContent) => {
+      const existing = nodesRef.current.find((n) => n.id === nodeId);
+      if (!existing) return;
+      if (demoMode) {
+        mergeNode({ ...existing, title, content, updated_at: new Date().toISOString() });
+        touchNode(nodeId);
+        return;
+      }
+      try {
+        const node = await api.updateNode(supabase, nodeId, { title, content });
+        mergeNode(node);
+        touchNode(nodeId);
+      } catch (e) {
+        setError(e instanceof Error ? e.message : "Could not save node.");
+        throw e;
+      }
+    },
+    [supabase, mergeNode, touchNode],
+  );
+
+  const deleteNode = useCallback(
+    async (nodeId: string) => {
+      if (!demoMode) {
+        try {
+          await api.deleteNode(supabase, nodeId);
+        } catch (e) {
+          setError(e instanceof Error ? e.message : "Could not delete node.");
+          throw e;
+        }
+      }
+      // Edges cascade in the DB; mirror that locally in both modes.
+      setNodes((prev) => prev.filter((n) => n.id !== nodeId));
+      if (!demoMode) setVisibleNodes((prev) => prev.filter((n) => n.id !== nodeId));
+      setEdges((prev) => prev.filter((e) => e.node_id !== nodeId && e.prereq_id !== nodeId));
     },
     [supabase],
   );
 
-  const ensureCourseLoaded = useCallback(
-    async (courseId: string) => {
-      if (demoMode) return;
-      if (loadedRef.current.includes(courseId)) return;
-      await loadCourseDetailLive(courseId);
-    },
-    [demoMode, loadCourseDetailLive],
-  );
-
-  const ensureLessonLoaded = useCallback(
-    async (lessonId: string): Promise<string | null> => {
-      if (demoMode) return null;
-      const existing = lessons.find((l) => l.id === lessonId);
-      if (existing) {
-        const section = sections.find((s) => s.id === existing.section_id);
-        return section?.course_id ?? null;
+  const setNodePublished = useCallback(
+    async (nodeId: string, published: boolean) => {
+      const existing = nodesRef.current.find((n) => n.id === nodeId);
+      if (!existing) return;
+      if (demoMode) {
+        mergeNode({ ...existing, published, updated_at: new Date().toISOString() });
+        touchNode(nodeId);
+        return;
       }
-      const { data: lessonRow } = await supabase
-        .from("lessons")
-        .select("id, section_id")
-        .eq("id", lessonId)
-        .single();
-      if (!lessonRow) return null;
-      const { data: sectionRow } = await supabase
-        .from("sections")
-        .select("id, course_id")
-        .eq("id", (lessonRow as { section_id: string }).section_id)
-        .single();
-      if (!sectionRow) return null;
-      const courseId = (sectionRow as { course_id: string }).course_id;
-      await loadCourseDetailLive(courseId);
-      return courseId;
+      try {
+        const node = await api.updateNode(supabase, nodeId, { published });
+        mergeNode(node);
+        touchNode(nodeId);
+      } catch (e) {
+        setError(e instanceof Error ? e.message : "Could not publish node.");
+        throw e;
+      }
     },
-    [demoMode, lessons, sections, supabase, loadCourseDetailLive],
+    [supabase, mergeNode, touchNode],
   );
 
-  const createCourse = useCallback(async (): Promise<Course> => {
+  const unpublishedClosure = useCallback(
+    (nodeId: string): NodeListItem[] =>
+      unpublishedInClosure(graph, nodeId).filter(
+        (n) => demoMode || n.creator_id === userId,
+      ),
+    [graph, userId],
+  );
+
+  const publishClosure = useCallback(
+    async (nodeId: string): Promise<number> => {
+      const targets = unpublishedClosure(nodeId);
+      if (targets.length === 0) return 0;
+      const ids = new Set(targets.map((n) => n.id));
+      if (demoMode) {
+        const now = new Date().toISOString();
+        setNodes((prev) =>
+          prev.map((n) => (ids.has(n.id) ? { ...n, published: true, updated_at: now } : n)),
+        );
+        touchNode(nodeId);
+        return targets.length;
+      }
+      try {
+        const flipped = await api.publishNodes(supabase, [...ids]);
+        const now = new Date().toISOString();
+        setNodes((prev) =>
+          prev.map((n) => (ids.has(n.id) ? { ...n, published: true, updated_at: now } : n)),
+        );
+        setVisibleNodes((prev) =>
+          prev.map((n) => (ids.has(n.id) ? { ...n, published: true, updated_at: now } : n)),
+        );
+        touchNode(nodeId);
+        return flipped;
+      } catch (e) {
+        setError(e instanceof Error ? e.message : "Could not publish.");
+        throw e;
+      }
+    },
+    [supabase, unpublishedClosure, touchNode],
+  );
+
+  const addPrereq = useCallback(
+    async (nodeId: string, prereqId: string) => {
+      if (!nodeId || !prereqId) return;
+      if (edges.some((e) => e.node_id === nodeId && e.prereq_id === prereqId)) {
+        throw new Error("That prerequisite is already added.");
+      }
+      // Pre-check mirrors the DB trigger so the creator gets the
+      // warning without a round trip; if a race slips past it, the
+      // trigger's message surfaces verbatim from nodes-api.
+      if (wouldCreateCycle(graph, nodeId, prereqId)) {
+        const node = graph.nodesById.get(nodeId);
+        const prereq = graph.nodesById.get(prereqId);
+        throw new Error(
+          `That would make a loop: "${prereq?.title ?? prereqId}" already depends on "${node?.title ?? nodeId}" (directly or through other prerequisites), so it cannot also be a prerequisite of it.`,
+        );
+      }
+      if (demoMode) {
+        setEdges((prev) => [
+          ...prev,
+          { node_id: nodeId, prereq_id: prereqId, created_at: new Date().toISOString() },
+        ]);
+        touchNode(nodeId);
+        return;
+      }
+      const edge = await api.addPrereq(supabase, nodeId, prereqId);
+      setEdges((prev) => [...prev, edge]);
+      touchNode(nodeId);
+    },
+    [supabase, edges, graph, touchNode],
+  );
+
+  const removePrereq = useCallback(
+    async (nodeId: string, prereqId: string) => {
+      if (!demoMode) await api.removePrereq(supabase, nodeId, prereqId);
+      setEdges((prev) =>
+        prev.filter((e) => !(e.node_id === nodeId && e.prereq_id === prereqId)),
+      );
+      touchNode(nodeId);
+    },
+    [supabase, touchNode],
+  );
+
+  const becomeCreator = useCallback(async () => {
     if (demoMode) {
-      const course: Course = {
-        id: newId(), creator_id: "demo", title: "Untitled course",
-        description: null, published: false, created_at: new Date().toISOString(),
-      };
-      setCourses((cs) => [course, ...cs]);
-      touchCourse(course.id);
-      return course;
+      setIsCreator(true);
+      return;
     }
     if (!userId) throw new Error("Not signed in");
-    const { data, error: err } = await supabase
-      .from("courses")
-      .insert({ creator_id: userId, title: "Untitled course", description: null, published: false })
-      .select()
-      .single();
-    if (err) { setError(err.message); throw new Error(err.message); }
-    const course = data as Course;
-    setCourses((cs) => [course, ...cs]);
-    touchCourse(course.id);
-    return course;
-  }, [demoMode, supabase, userId, touchCourse]);
+    try {
+      const enabled = await api.setCreatorMode(supabase, true);
+      setIsCreator(enabled);
+      // Creator flag flips what RLS lets us insert; reload so the
+      // own-nodes list reflects the repaired profile immediately.
+      await loadLive(userId);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not enable creator mode.");
+      throw e;
+    }
+  }, [supabase, userId, loadLive]);
 
-  const createSection = useCallback(
-    async (courseId: string): Promise<Section> => {
-      if (demoMode) {
-        const section: Section = {
-          id: newId(), course_id: courseId, title: "Untitled section",
-          position: sectionsFor(courseId).length,
-        };
-        setSections((ss) => [...ss, section]);
-        touchCourse(courseId);
-        return section;
-      }
-      const { data, error: err } = await supabase.from("sections").insert({
-        course_id: courseId, title: "Untitled section", position: sectionsFor(courseId).length,
-      }).select().single();
-      if (err) { setError(err.message); throw new Error(err.message); }
-      const section = data as Section;
-      setSections((ss) => [...ss, section]);
-      touchCourse(courseId);
-      return section;
-    },
-    [demoMode, sectionsFor, supabase, touchCourse],
-  );
-
-  const createLesson = useCallback(
-    async (sectionId: string): Promise<Lesson> => {
-      const section = sections.find((s) => s.id === sectionId);
-      if (demoMode) {
-        const lesson: Lesson = {
-          id: newId(), section_id: sectionId, title: "Untitled lesson",
-          position: lessonsFor(sectionId).length, content: emptyContent(),
-        };
-        setLessons((ls) => [...ls, lesson]);
-        if (section) touchCourse(section.course_id);
-        return lesson;
-      }
-      const { data, error: err } = await supabase.from("lessons").insert({
-        section_id: sectionId, title: "Untitled lesson",
-        position: lessonsFor(sectionId).length, content: emptyContent(),
-      }).select().single();
-      if (err) { setError(err.message); throw new Error(err.message); }
-      const lesson = { ...(data as Lesson), content: parseContent((data as { content: unknown }).content) };
-      setLessons((ls) => [...ls, lesson]);
-      if (section) touchCourse(section.course_id);
-      return lesson;
-    },
-    [demoMode, lessonsFor, supabase, sections, touchCourse],
-  );
-
-  const renameCourse = useCallback(
-    async (courseId: string, title: string, description: string | null) => {
-      if (demoMode) {
-        setCourses((cs) => cs.map((c) => (c.id === courseId ? { ...c, title, description } : c)));
-        touchCourse(courseId);
-        return;
-      }
-      const { error: err } = await supabase.from("courses").update({ title, description }).eq("id", courseId);
-      if (err) { setError(err.message); return; }
-      setCourses((cs) => cs.map((c) => (c.id === courseId ? { ...c, title, description } : c)));
-      touchCourse(courseId);
-    },
-    [demoMode, supabase, touchCourse],
-  );
-
-  const renameSection = useCallback(
-    async (sectionId: string, title: string) => {
-      const section = sections.find((s) => s.id === sectionId);
-      if (demoMode) {
-        setSections((ss) => ss.map((s) => (s.id === sectionId ? { ...s, title } : s)));
-        if (section) touchCourse(section.course_id);
-        return;
-      }
-      const { error: err } = await supabase.from("sections").update({ title }).eq("id", sectionId);
-      if (err) { setError(err.message); return; }
-      setSections((ss) => ss.map((s) => (s.id === sectionId ? { ...s, title } : s)));
-      if (section) touchCourse(section.course_id);
-    },
-    [demoMode, supabase, sections, touchCourse],
-  );
-
-  const saveLesson = useCallback(
-    async (lessonId: string, title: string, content: LessonContent) => {
-      const lesson = lessons.find((l) => l.id === lessonId);
-      const section = lesson ? sections.find((s) => s.id === lesson.section_id) : undefined;
-      if (demoMode) {
-        setLessons((ls) => ls.map((l) => (l.id === lessonId ? { ...l, title, content } : l)));
-        if (section) touchCourse(section.course_id);
-        return;
-      }
-      const { error: err } = await supabase.from("lessons").update({ title, content }).eq("id", lessonId);
-      if (err) { setError(err.message); return; }
-      setLessons((ls) => ls.map((l) => (l.id === lessonId ? { ...l, title, content } : l)));
-      if (section) touchCourse(section.course_id);
-    },
-    [demoMode, supabase, lessons, sections, touchCourse],
-  );
-
-  const moveLesson = useCallback(
-    async (lessonId: string, targetSectionId: string) => {
-      const lesson = lessons.find((l) => l.id === lessonId);
-      if (!lesson || lesson.section_id === targetSectionId) return;
-      const lessonCourse = sections.find((s) => s.id === lesson.section_id)?.course_id;
-      if (lessonCourse) touchCourse(lessonCourse);
-      const sourceSectionId = lesson.section_id;
-      if (demoMode) {
-        // Place the moved lesson at the end of the target section.
-        const others = lessons.filter((l) => l.id !== lessonId);
-        const target = others.filter((l) => l.section_id === targetSectionId);
-        const moved = { ...lesson, section_id: targetSectionId, position: target.length };
-        const reordered: Lesson[] = [];
-        let inserted = false;
-        for (const l of others) {
-          reordered.push(l);
-          if (!inserted && target.length > 0 && l.id === target[target.length - 1].id) {
-            reordered.push(moved);
-            inserted = true;
-          }
-        }
-        if (!inserted) reordered.push(moved);
-        setLessons(renumberSection(renumberSection(reordered, sourceSectionId), targetSectionId));
-        return;
-      }
-      // Live: move, then renumber both sections in Supabase.
-      const { data: targetRows } = await supabase
-        .from("lessons").select("id, position").eq("section_id", targetSectionId).order("position", { ascending: true });
-      const targetPos = (targetRows ?? []).length;
-      const { error: err } = await supabase.from("lessons").update({ section_id: targetSectionId, position: targetPos }).eq("id", lessonId);
-      if (err) { setError(err.message); return; }
-      const renumber = async (sectionId: string) => {
-        const { data: rows } = await supabase
-          .from("lessons").select("id").eq("section_id", sectionId).order("position", { ascending: true });
-        for (let i = 0; i < (rows ?? []).length; i++) {
-          await supabase.from("lessons").update({ position: i }).eq("id", (rows as Array<{ id: string }>)[i].id);
-        }
-      };
-      await renumber(sourceSectionId);
-      await renumber(targetSectionId);
-      const section = sections.find((s) => s.id === targetSectionId);
-      if (section) await loadCourseDetailLive(section.course_id);
-    },
-    [demoMode, lessons, sections, supabase, loadCourseDetailLive, touchCourse],
-  );
-
-  const reorderLesson = useCallback(
-    async (lessonId: string, dir: -1 | 1) => {
-      const lesson = lessons.find((l) => l.id === lessonId);
-      if (!lesson) return;
-      const lessonCourse = sections.find((s) => s.id === lesson.section_id)?.course_id;
-      if (lessonCourse) touchCourse(lessonCourse);
-      const group = lessonsFor(lesson.section_id);
-      const idx = group.findIndex((l) => l.id === lessonId);
-      const j = idx + dir;
-      if (idx < 0 || j < 0 || j >= group.length) return;
-      if (demoMode) {
-        const swapped = [...group];
-        [swapped[idx], swapped[j]] = [swapped[j], swapped[idx]];
-        const others = lessons.filter((l) => l.section_id !== lesson.section_id);
-        setLessons(renumberSection([...others, ...swapped], lesson.section_id));
-        return;
-      }
-      const swapped = [...group];
-      [swapped[idx], swapped[j]] = [swapped[j], swapped[idx]];
-      for (let i = 0; i < swapped.length; i++) {
-        await supabase.from("lessons").update({ position: i }).eq("id", swapped[i].id);
-      }
-      const section = sections.find((s) => s.id === lesson.section_id);
-      if (section) await loadCourseDetailLive(section.course_id);
-    },
-    [demoMode, lessons, lessonsFor, sections, supabase, loadCourseDetailLive, touchCourse],
-  );
-
-  const togglePublish = useCallback(
-    async (courseId: string) => {
-      const course = courses.find((c) => c.id === courseId);
-      if (!course) return;
-      const published = !course.published;
-      if (demoMode) {
-        setCourses((cs) => cs.map((c) => (c.id === courseId ? { ...c, published } : c)));
-        touchCourse(courseId);
-        return;
-      }
-      const { error: err } = await supabase.from("courses").update({ published }).eq("id", courseId);
-      if (err) { setError(err.message); return; }
-      setCourses((cs) => cs.map((c) => (c.id === courseId ? { ...c, published } : c)));
-      touchCourse(courseId);
-    },
-    [demoMode, courses, supabase, touchCourse],
-  );
-
-  const addDependency = useCallback(
-    async (courseId: string, fromSectionId: string, toSectionId: string) => {
-      if (!fromSectionId || !toSectionId || fromSectionId === toSectionId) return;
-      if (demoMode) {
-        setDeps((ds) => [...ds, { id: newId(), course_id: courseId, from_section_id: fromSectionId, to_section_id: toSectionId }]);
-        touchCourse(courseId);
-        return;
-      }
-      const { error: err } = await supabase.from("section_dependencies").insert({
-        course_id: courseId, from_section_id: fromSectionId, to_section_id: toSectionId,
-      });
-      if (err) { setError(err.message); return; }
-      touchCourse(courseId);
-      await loadCourseDetailLive(courseId);
-    },
-    [demoMode, supabase, loadCourseDetailLive, touchCourse],
-  );
-
-  const value = useMemo(
+  const value = useMemo<StudioContextValue>(
     () => ({
-      demoMode, hydrated, userId, isCreator, error, courses, sections, lessons, deps,
-      sectionsFor, lessonsFor, courseOfLesson,
-      createCourse, createSection, createLesson, renameCourse, renameSection,
-      saveLesson, moveLesson, reorderLesson, togglePublish, addDependency,
-      ensureCourseLoaded, ensureLessonLoaded, previewDone, setPreviewDone, lastCourseId,
+      demoMode, hydrated, userId, isCreator, error,
+      nodes, ownNodes, visibleNodes, edges, graph, nodeById,
+      createNode, updateNodeSettings, saveNodeContent, deleteNode,
+      setNodePublished, unpublishedClosure, publishClosure,
+      addPrereq, removePrereq, becomeCreator, ensureNodeLoaded,
+      previewDone, setPreviewDone, lastNodeId,
+      // Legacy compat (see type): empty until B merges.
+      courses: [], sections: [], lessons: [], deps: [],
+      sectionsFor: () => [], lessonsFor: () => [], courseOfLesson: () => undefined,
     }),
     [
-      demoMode, hydrated, userId, isCreator, error, courses, sections, lessons, deps,
-      sectionsFor, lessonsFor, courseOfLesson,
-      createCourse, createSection, createLesson, renameCourse, renameSection,
-      saveLesson, moveLesson, reorderLesson, togglePublish, addDependency,
-      ensureCourseLoaded, ensureLessonLoaded, previewDone, setPreviewDone, lastCourseId,
+      hydrated, userId, isCreator, error, nodes, ownNodes, visibleNodes, edges,
+      graph, nodeById, createNode, updateNodeSettings, saveNodeContent,
+      deleteNode, setNodePublished, unpublishedClosure, publishClosure,
+      addPrereq, removePrereq, becomeCreator, ensureNodeLoaded,
+      previewDone, setPreviewDone, lastNodeId,
     ],
   );
 
   return <StudioContext.Provider value={value}>{children}</StudioContext.Provider>;
 }
 
-// Re-exported so lesson pages can build blocks without importing the
-// whole old Studio page. The block model itself lives in lib/content.ts.
+// Re-exported so editor pages can build blocks without importing the
+// whole content model. The block model itself lives in lib/content.ts.
 export type { LessonBlock };
