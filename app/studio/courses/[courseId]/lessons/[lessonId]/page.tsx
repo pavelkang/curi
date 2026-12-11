@@ -377,7 +377,7 @@ export default function StudioLessonPage() {
       {content.blocks.map((block, bi) => (
         <section key={block.id} className="space-y-4 border-t border-border pt-6">
           <div className="flex flex-wrap items-center gap-2">
-            <Text weight="semibold">{{ video: "Video", markdown: "Text", quiz: "Quiz", whiteboard: "Whiteboard" }[block.kind]}</Text>
+            <Text weight="semibold">{{ video: "Video", markdown: "Text", quiz: "Quiz", whiteboard: "Whiteboard", references: "References" }[block.kind]}</Text>
             <Button label="Move block up" variant="secondary" size="sm" onClick={() => moveBlock(bi, -1)}>↑</Button>
             <Button label="Move block down" variant="secondary" size="sm" onClick={() => moveBlock(bi, 1)}>↓</Button>
             <IconButton

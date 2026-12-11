@@ -1,7 +1,9 @@
-// Curi lesson content model.
-// A lesson page is custom-rendered from JSON stored as jsonb in Postgres.
-// It is NOT a blob, NOT a generic LMS page, and NOT a file upload.
-// Suggested path only: nothing in this model locks a learner out.
+// Curi content model (nodes schema, 2026-11-20 redesign; port plan
+// 2026-12-11). Every unit of content is a node; is_goal marks entry
+// points. A node page is custom-rendered from JSON stored as jsonb in
+// Postgres. It is NOT a blob, NOT a generic LMS page, and NOT a file
+// upload. Prerequisites are a suggested path only: nothing in this
+// model locks a learner out.
 
 export type QuizQuestion = {
   id: string;
@@ -80,12 +82,39 @@ export function isValidWhiteboardSnapshot(value: unknown): boolean {
   return Boolean(store) && typeof store === "object" && !Array.isArray(store);
 }
 
-export type LessonBlock = VideoBlock | MarkdownBlock | QuizBlock | WhiteboardBlock;
+// References block: a curated list of external links. Present in live
+// goal-node content since the nodes redesign; render-only in this port
+// (editor support is a follow-up). `preview` is optional display text
+// (title/snippet captured when the reference was added).
+export type ReferenceItem = {
+  id: string;
+  url: string;
+  preview?: string;
+};
+
+export type ReferencesBlock = {
+  kind: "references";
+  id: string;
+  items: ReferenceItem[];
+};
+
+export type LessonBlock =
+  | VideoBlock
+  | MarkdownBlock
+  | QuizBlock
+  | WhiteboardBlock
+  | ReferencesBlock;
+
+/** Node-era name for the same block union. */
+export type NodeBlock = LessonBlock;
 
 export type LessonContent = {
   version: 1;
   blocks: LessonBlock[];
 };
+
+/** Node-era name for the same content shape (nodes.content jsonb). */
+export type NodeContent = LessonContent;
 
 export function emptyContent(): LessonContent {
   return { version: 1, blocks: [] };
@@ -148,6 +177,17 @@ export function parseContent(value: unknown): LessonContent {
         title: typeof raw.title === "string" ? raw.title : undefined,
         questions,
       });
+    } else if (raw.kind === "references") {
+      const items = Array.isArray(raw.items)
+        ? (raw.items as Array<Record<string, unknown>>)
+            .filter((it) => it && typeof it.url === "string" && it.url)
+            .map((it) => ({
+              id: String(it.id ?? newId()),
+              url: String(it.url),
+              preview: typeof it.preview === "string" ? it.preview : undefined,
+            }))
+        : [];
+      blocks.push({ kind: "references", id: String(raw.id ?? newId()), items });
     }
   }
   return { version: 1, blocks };
@@ -157,6 +197,57 @@ export function newId(): string {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
+// --- Nodes schema (live since 2026-11-20) -------------------------------
+// Pure graph, one flag: is_goal marks the entry points a learner starts
+// from. Course and lesson fused into Node; sections and positions are
+// gone; ordering is prerequisite edges (lib/graph.ts). See
+// supabase/migrations/20261120_nodes_schema.sql for the captured schema.
+
+export type Node = {
+  id: string;
+  title: string;
+  summary: string | null; // ≤500 chars (DB check)
+  content: NodeContent;
+  published: boolean;
+  is_goal: boolean;
+  creator_id: string;
+  created_at: string;
+  updated_at: string;
+};
+
+/** Node without its content blocks — list/graph fetches skip the jsonb. */
+export type NodeListItem = Omit<Node, "content">;
+
+/** Edge semantics: node_id depends on prereq_id (learn prereq first). */
+export type NodePrereq = {
+  node_id: string;
+  prereq_id: string;
+  created_at: string;
+};
+
+export type NodeProgress = {
+  user_id: string;
+  node_id: string;
+  done: boolean; // global per node, not per goal (PK has no goal_id)
+  goal_id: string | null; // goal being pursued when last touched
+  last_viewed_at: string;
+  updated_at: string;
+};
+
+export type Profile = {
+  id: string;
+  display_name: string | null;
+  is_creator: boolean;
+  created_at: string;
+};
+
+// --- Legacy courses/sections/lessons types ------------------------------
+// The tables behind these were dropped in the 2026-11-20 redesign.
+// Types stay only until the student-flow (B) and studio (C) workstreams
+// rewrite their pages onto the node types above; do not build new code
+// on them.
+
+/** @deprecated Dropped table; use Node (is_goal) instead. */
 export type Course = {
   id: string;
   creator_id: string;
@@ -166,6 +257,7 @@ export type Course = {
   created_at: string;
 };
 
+/** @deprecated Dropped table; sections have no nodes equivalent. */
 export type Section = {
   id: string;
   course_id: string;
@@ -173,6 +265,7 @@ export type Section = {
   position: number;
 };
 
+/** @deprecated Dropped table; use Node instead. */
 export type Lesson = {
   id: string;
   section_id: string;
@@ -181,6 +274,7 @@ export type Lesson = {
   content: LessonContent;
 };
 
+/** @deprecated Dropped table; use NodePrereq (inverted) instead. */
 export type SectionDependency = {
   id: string;
   course_id: string;

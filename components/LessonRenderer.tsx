@@ -29,6 +29,29 @@ export default function LessonRenderer({ content }: { content: LessonContent }) 
         if (block.kind === "video") return <VideoBlock key={block.id} block={block} />;
         if (block.kind === "quiz") return <QuizBlock key={block.id} block={block} />;
         if (block.kind === "whiteboard") return <WhiteboardBlock key={block.id} snapshot={block.snapshot} />;
+        if (block.kind === "references") {
+          // Render-only for now (editor support is a follow-up); live
+          // goal nodes already carry these blocks.
+          return (
+            <Card key={block.id}>
+              <Text weight="semibold">References</Text>
+              <ul className="mt-2 flex flex-col gap-1">
+                {block.items.map((item) => (
+                  <li key={item.id}>
+                    <a
+                      href={item.url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-sm underline underline-offset-2"
+                    >
+                      {item.preview || item.url}
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            </Card>
+          );
+        }
         return (
           <article
             key={block.id}
