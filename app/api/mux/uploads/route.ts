@@ -1,14 +1,14 @@
 import { NextResponse } from "next/server";
 import { createMuxDirectUpload } from "@/lib/mux";
 
-// POST /api/mux/uploads { lessonId?: string }
+// POST /api/mux/uploads { nodeId?: string }
 // Returns a Mux direct-upload URL the browser PUTs the file to.
 // The browser never sees Mux credentials. Auto captions (English)
 // are requested at upload creation; see lib/mux.ts.
 export async function POST(req: Request) {
   try {
-    const body = (await req.json().catch(() => ({}))) as { lessonId?: string };
-    const result = await createMuxDirectUpload({ lessonId: body.lessonId });
+    const body = (await req.json().catch(() => ({}))) as { nodeId?: string };
+    const result = await createMuxDirectUpload({ nodeId: body.nodeId });
     return NextResponse.json(result);
   } catch (e) {
     const message = e instanceof Error ? e.message : "Mux upload creation failed";

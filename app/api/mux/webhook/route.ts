@@ -3,8 +3,8 @@ import { createClient } from "@supabase/supabase-js";
 import { verifyMuxWebhookSignature } from "@/lib/mux";
 
 // POST /api/mux/webhook — Mux webhook endpoint.
-// Handles video.asset.ready: stores the playback id on the lesson
-// identified by the asset's passthrough (the lesson id set at upload
+// Handles video.asset.ready: stores the playback id on the node
+// identified by the asset's passthrough (the node id set at upload
 // creation). This is the "asset ready -> store playback id" step.
 //
 // Skeleton honesty: if SUPABASE_SERVICE_ROLE_KEY is not configured,
@@ -34,12 +34,12 @@ export async function POST(req: Request) {
 
   const assetId = event.data?.id;
   const playbackId = event.data?.playback_ids?.[0]?.id;
-  const lessonId = event.data?.passthrough;
-  if (!assetId || !playbackId || !lessonId) {
+  const nodeId = event.data?.passthrough;
+  if (!assetId || !playbackId || !nodeId) {
     return NextResponse.json({
       received: true,
       stored: false,
-      reason: "video.asset.ready was missing asset id, playback id, or lesson passthrough",
+      reason: "video.asset.ready was missing asset id, playback id, or node passthrough",
     });
   }
 
@@ -52,21 +52,21 @@ export async function POST(req: Request) {
       reason: "SUPABASE_SERVICE_ROLE_KEY is not configured; playback id was not stored. Paste it manually in the Studio.",
       assetId,
       playbackId,
-      lessonId,
+      nodeId,
     });
   }
 
   const supabase = createClient(url, serviceKey, { auth: { persistSession: false } });
-  const { data: lesson, error: fetchError } = await supabase
-    .from("lessons")
+  const { data: node, error: fetchError } = await supabase
+    .from("nodes")
     .select("id, content")
-    .eq("id", lessonId)
+    .eq("id", nodeId)
     .single();
-  if (fetchError || !lesson) {
-    return NextResponse.json({ received: true, stored: false, reason: "Lesson not found for passthrough" }, { status: 404 });
+  if (fetchError || !node) {
+    return NextResponse.json({ received: true, stored: false, reason: "Node not found for passthrough" }, { status: 404 });
   }
 
-  const content = (lesson.content ?? { version: 1, blocks: [] }) as {
+  const content = (node.content ?? { version: 1, blocks: [] }) as {
     version: number;
     blocks: Array<Record<string, unknown>>;
   };
@@ -74,15 +74,15 @@ export async function POST(req: Request) {
   // Fill the first video block that has no playback id yet.
   const target = blocks.find((b) => b.kind === "video" && !b.mux_playback_id);
   if (!target) {
-    return NextResponse.json({ received: true, stored: false, reason: "No video block without a playback id in this lesson" });
+    return NextResponse.json({ received: true, stored: false, reason: "No video block without a playback id in this node" });
   }
   target.mux_asset_id = assetId;
   target.mux_playback_id = playbackId;
 
   const { error: updateError } = await supabase
-    .from("lessons")
+    .from("nodes")
     .update({ content })
-    .eq("id", lessonId);
+    .eq("id", nodeId);
   if (updateError) {
     return NextResponse.json({ received: true, stored: false, reason: updateError.message }, { status: 500 });
   }
@@ -92,7 +92,7 @@ export async function POST(req: Request) {
     stored: true,
     assetId,
     playbackId,
-    lessonId,
+    nodeId,
     signatureVerified: secretConfigured,
   });
 }

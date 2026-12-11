@@ -1,16 +1,17 @@
--- Curi seed: intentionally EMPTY of course content.
--- Do not invent lessons, system-design chapters, or quiz questions here.
--- The only seed this MVP needs is an empty draft course shell, and even
+-- Curi seed: intentionally EMPTY of goal content.
+-- Do not invent nodes, system-design chapters, or quiz questions here.
+-- The only seed this MVP needs is an empty draft goal shell, and even
 -- that requires a real creator user id, so it is commented out.
 -- To create a shell after signing up and granting is_creator:
 --
---   insert into public.courses (creator_id, title, description, published)
+--   insert into public.nodes (creator_id, title, summary, is_goal, published)
 --   values (
 --     (select id from auth.users where email = 'kai@example.com'),
 --     'Untitled draft',
 --     null,
+--     true,
 --     false
 --   );
 --
--- Then build sections, lessons, and blocks in /studio.
+-- Then build prerequisite nodes and blocks in /studio.
 -- Nothing else is seeded.

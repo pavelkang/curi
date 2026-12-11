@@ -9,8 +9,8 @@
 //
 // Video in demo mode: a picked file or a recorded take is saved in
 // this browser (IndexedDB, lib/local-video.ts). Live mode uploads go
-// to Mux; the upload passthrough still sends the node id under the
-// `lessonId` field until workstream E renames the Mux routes.
+// to Mux; the upload passthrough is the node id, which the Mux
+// webhook uses to store the playback id back on this node.
 
 import dynamic from "next/dynamic";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -203,7 +203,7 @@ export default function NodeContentEditor({ node }: { node: Node }) {
       const res = await fetch("/api/mux/uploads", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ lessonId: nodeId }),
+        body: JSON.stringify({ nodeId }),
       });
       if (!res.ok) throw new Error(`Upload creation failed (${res.status}): ${await res.text()}`);
       const { uploadUrl } = (await res.json()) as { uploadUrl: string; uploadId: string };
@@ -251,7 +251,7 @@ export default function NodeContentEditor({ node }: { node: Node }) {
       const res = await fetch("/api/mux/uploads", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ lessonId: nodeId }),
+        body: JSON.stringify({ nodeId }),
       });
       if (!res.ok) throw new Error(`Upload creation failed (${res.status}): ${await res.text()}`);
       const { uploadUrl } = (await res.json()) as { uploadUrl: string; uploadId: string };
@@ -356,7 +356,7 @@ export default function NodeContentEditor({ node }: { node: Node }) {
                 <Text type="supporting">{studio.demoMode ? LOCAL_VIDEO_NOTE : "Uploads for processing. Playback appears in a few minutes."}</Text>
               </div>
               {uploadStatus && <Text type="supporting">{uploadStatus}</Text>}
-              <Recorder lessonId={node.id} onLocalVideo={studio.demoMode ? (blob) => void attachTake(bi, blob) : undefined} />
+              <Recorder nodeId={node.id} onLocalVideo={studio.demoMode ? (blob) => void attachTake(bi, blob) : undefined} />
               <details className="rounded-lg border border-border px-4 py-3">
                 <summary className="cursor-pointer text-sm font-semibold text-primary">Advanced video settings</summary>
                 <div className="space-y-3 pt-3">

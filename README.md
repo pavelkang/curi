@@ -70,18 +70,18 @@ With no Supabase env vars set, every page shows a persistent banner:
 > Demo mode — no backend connected. Changes here are not saved.
 
 Demo seeding was removed 2026-11-03 (building-MVP mode, not demo mode):
-there is no pre-filled demo course, demo section, or demo lesson
+there is no pre-filled demo goal or demo node
 anywhere — the learner home and Studio both start empty, and no fake
 replacement content is invented to fill them. Studio without keys still
-works, starting empty, with courses you create stored in the browser
+works, starting empty, with nodes you create stored in the browser
 only (see below), clearly labeled as not Supabase.
 
 No-backend routes:
 
 | Route | No-backend view |
 |---|---|
-| `/` | Empty course list |
-| `/studio` | Studio, starting empty: folder-tree sidebar, + Course / + Section / + Lesson, standalone lesson pages |
+| `/` | Empty goal list |
+| `/studio` | Studio, starting empty: goals/nodes sidebar, + Goal / + Node, node editor pages |
 | `/auth` | Explains no-backend mode; no fake login |
 
 ### Demo mode vs live mode
@@ -89,16 +89,16 @@ No-backend routes:
 | | Demo mode (no Supabase) | Live mode (Supabase configured) |
 |---|---|---|
 | Banner | Always shown | Never shown |
-| Courses/lessons | None — empty state, no seeded course | Real rows from Supabase, per RLS |
-| Studio edits | Browser-only store (`curi-studio-demo-v1` in localStorage), starting empty; not Supabase | Saved to Supabase |
-| Lesson Done toggle | Local state only | Saved to `lesson_progress` |
+| Goals/nodes | None — empty state, no seeded content | Real rows from Supabase, per RLS |
+| Studio edits | Browser-only store (`curi-studio-demo-v2` in localStorage), starting empty; not Supabase | Saved to Supabase |
+| Node Done toggle | Local state only | Saved to `node_progress` |
 | Video upload / recorder upload | Disabled; recording preview and retake still work locally | Mux direct upload |
 | Auth | Explains no-backend mode, links to Studio, does not fake a login | Real email/password sign-in/sign-up |
 | Video blocks | Placeholder panel, no playback | Real Mux playback + captions |
 
 When Supabase **is** configured, demo mode does not appear at all and
 the real data paths run unchanged. Demo data is never written to a
-backend and never mixed with real courses.
+backend and never mixed with real nodes.
 
 ## Teacher checklist + offline drafts queue (Step 4, 2026-11-11)
 
@@ -139,16 +139,19 @@ and 5, not hidden in a footnote.
 
 Locked spec (2026-11-03):
 - Kai is the first creator; friends are invited later (physics, design, …).
-  The first course *can* be system design, but no course content is
+  The first goal *can* be system design, but no goal content is
   invented or seeded here.
 - Stack: Next.js App Router + TypeScript, Supabase Auth + Postgres,
   Vercel-ready, Mux Video.
-- Course model: courses → sections (ordered) → lessons (ordered pages).
-  Section dependencies are suggestions shown as “Suggested next” only.
-- Lesson page: custom-rendered from JSON stored as `jsonb` in Postgres,
+- Content model (2026-11-20 redesign): a pure prerequisite graph of
+  nodes. `is_goal` marks entry points; an edge node → prereq means
+  “learn the prereq first”. Prerequisites are a suggested path only —
+  nothing locks a learner out. Publish is per-node.
+- Node page: custom-rendered from JSON stored as `jsonb` in Postgres,
   **not** a blob: `{version: 1, blocks: [...]}`.
   Block kinds: `video` (Mux playback id), `markdown` (rich text),
-  `quiz` (MCQ only: 4 options, correct index, explanation).
+  `quiz` (MCQ only: 4 options, correct index, explanation),
+  `whiteboard`, `references`.
 - Completion: self-marked by the learner.
 - Accounts: Supabase email/password for MVP. Google OAuth is not wired.
 - Captions: Mux auto captions on playback (English, requested at upload).
@@ -161,18 +164,18 @@ Locked spec (2026-11-03):
 
 | Route | What it does |
 |---|---|
-| `/` | Published course list (signed-in users; empty state is honest, no fake courses) |
-| `/courses/[id]` | Sections, lessons, “Suggested next” dependencies |
-| `/courses/[id]/lessons/[lessonId]` | Custom block renderer: Mux video + captions, markdown, interactive MCQ quiz (immediate feedback + explanation + retake), self-mark Done toggle |
-| `/studio` | Creator-only, flat folder tree (no stacked cards): sidebar + Course / + Section / + Lesson, course overview page, standalone lesson pages with block editor (add/reorder/delete video/markdown/quiz), markdown textarea + preview, quiz editor, recorder + file upload, Move to section |
+| `/` | Published goal list (signed-in users; empty state is honest, no fake goals) |
+| `/goals/[id]` | Goal page: linear prerequisite path (topological order), Done/Ready/Waiting badges, progress |
+| `/nodes/[id]` | Custom block renderer: Mux video + captions, markdown, interactive MCQ quiz (immediate feedback + explanation + retake), references, self-mark Done toggle |
+| `/studio` | Creator-only: goals/nodes sidebar + Goal / + Node, node pages (`/studio/nodes/[id]`) with settings, prerequisite picker, publish-closure confirm, block editor (add/reorder/delete video/markdown/quiz), markdown textarea + preview, quiz editor, recorder + file upload |
 | `/auth` | Sign in / sign up (email/password) |
 
 Server routes:
 
 | Route | What it does |
 |---|---|
-| `POST /api/mux/uploads` | Creates a Mux direct-upload URL (auto captions requested, lesson id as passthrough). Browser PUTs the file; it never sees Mux credentials. |
-| `POST /api/mux/webhook` | Handles `video.asset.ready` → stores asset + playback id on the lesson from passthrough. Other events are acknowledged, not acted on. |
+| `POST /api/mux/uploads` | Creates a Mux direct-upload URL (auto captions requested, node id as passthrough). Browser PUTs the file; it never sees Mux credentials. |
+| `POST /api/mux/webhook` | Handles `video.asset.ready` → stores asset + playback id on the node from passthrough. Other events are acknowledged, not acted on. |
 | `POST /api/mux/tracks` | Creates a Mux text track from a publicly hosted VTT/SRT URL (see caption gap below). |
 
 ## Local dev
@@ -208,28 +211,36 @@ or chat.
 1. Create a project at Supabase (do not reuse a production project for
    first testing).
 2. In the Supabase SQL editor, run
-   `supabase/migrations/20261103_curi_init.sql` in full. It creates
-   `profiles`, `courses`, `sections`, `section_dependencies`, `lessons`
-   (with `content jsonb`), `lesson_progress`, plus a trigger that
-   creates a profile row on signup, and RLS policies:
-   - Published courses readable by authenticated users; drafts only by
-     their creator.
-   - Creators CRUD only their own courses/sections/lessons.
+   `supabase/migrations/20261120_nodes_schema.sql` in full. It creates
+   `profiles`, `nodes` (with `content jsonb`), `node_prereqs`,
+   `node_progress`, plus a trigger that creates a profile row on
+   signup, a cycle-rejection trigger on prerequisite edges, helper
+   functions (`node_visible`, `node_owned`, `set_creator_mode`), and
+   RLS policies:
+   - Published nodes readable by anyone; drafts only by their creator.
+   - Creators CRUD only their own nodes and edges; node insert
+     requires `profiles.is_creator`.
    - Progress rows only by their owner.
+   (Warning: that migration drops the pre-redesign
+   courses/sections/lessons tables if they exist — that is what the
+   redesign did in production. `20261103_curi_init.sql` is kept for
+   history only; do not run it for a new setup.)
 3. Sign up in the app (`/auth`).
-4. Grant creator access — this is manual, by design:
+4. Grant creator access — either click “Become a creator” in the
+   Studio (calls the `set_creator_mode` RPC; self-serve for now), or
+   set the flag manually:
    ```sql
    update public.profiles
    set is_creator = true
    where id = (select id from auth.users where email = 'you@example.com');
    ```
    (The same commented snippet is at the bottom of the migration.)
-5. Reload `/studio` and create a course. It starts as a draft; use
+5. Reload `/studio` and create a goal. It starts as a draft; use
    Publish in the Studio to make it visible on `/`.
 
 Optional seed: `supabase/seed.sql` is intentionally empty of content.
-It contains only a commented example of an empty draft course shell.
-Do not add invented lessons there.
+It contains only a commented example of an empty draft goal shell.
+Do not add invented nodes there.
 
 ## Mux setup
 
