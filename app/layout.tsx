@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Suspense } from "react";
 import { Figtree } from "next/font/google";
+import "katex/dist/katex.min.css";
 import "./globals.css";
 import { Providers } from "./providers";
 import Nav from "@/components/Nav";
@@ -19,7 +20,7 @@ const figtree = Figtree({
 
 export const metadata: Metadata = {
   title: "Curi",
-  description: "Learn from creators: video lessons, notes, and quizzes.",
+  description: "Recursive learning, for people: start from a goal, learn backwards through what it builds on.",
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

@@ -131,7 +131,8 @@ export type StudioContextValue = {
   edges: NodePrereq[];
   graph: NodeGraph;
   nodeById: (id: string) => Node | undefined;
-  createNode: (isGoal: boolean) => Promise<Node>;
+  /** New own draft; `title` defaults to "Untitled goal/node". */
+  createNode: (isGoal: boolean, title?: string) => Promise<Node>;
   updateNodeSettings: (nodeId: string, patch: NodeSettingsPatch) => Promise<void>;
   saveNodeContent: (nodeId: string, title: string, content: NodeContent) => Promise<void>;
   deleteNode: (nodeId: string) => Promise<void>;
@@ -335,8 +336,8 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   );
 
   const createNode = useCallback(
-    async (isGoal: boolean): Promise<Node> => {
-      const title = isGoal ? "Untitled goal" : "Untitled node";
+    async (isGoal: boolean, titleArg?: string): Promise<Node> => {
+      const title = titleArg?.trim().slice(0, 200) || (isGoal ? "Untitled goal" : "Untitled node");
       if (demoMode) {
         const now = new Date().toISOString();
         const node: Node = {

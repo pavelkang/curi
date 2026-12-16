@@ -15,7 +15,8 @@
 import { useEffect, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
 import { useNodeGraph } from "@/lib/use-node-graph";
-import { progressRollup, readyNodes, topoPath } from "@/lib/graph";
+import { closureIds, progressRollup, readyNodes, topoPath } from "@/lib/graph";
+import { pageLinkResolver } from "@/lib/page-links";
 import { fetchNodeById } from "@/lib/nodes-api";
 import type { Node } from "@/lib/content";
 import LessonRenderer from "@/components/LessonRenderer";
@@ -114,6 +115,16 @@ export default function GoalDetail({ goalId }: { goalId: string }) {
   const rollup = progressRollup(student.graph, goalId, student.doneIds);
   const ready = readyNodes(student.graph, goalId, student.doneIds);
   const nextUp = ready[0];
+  const goalClosure = closureIds(student.graph, goalId);
+  const pageLink = pageLinkResolver({
+    visible: (id) => {
+      const n = student.graph.nodesById.get(id);
+      return Boolean(n && (n.published || n.creator_id === student.userId));
+    },
+    goalId,
+    onGoalPath: (id) => goalClosure.has(id),
+    done: (id) => student.doneIds.has(id),
+  });
 
   return (
     <VStack gap={6}>
@@ -157,7 +168,7 @@ export default function GoalDetail({ goalId }: { goalId: string }) {
           <Text type="supporting">{contentError}</Text>
         </Card>
       ) : shownGoal && shownGoal.content.blocks.length > 0 ? (
-        <LessonRenderer content={shownGoal.content} />
+        <LessonRenderer content={shownGoal.content} pageLink={pageLink} />
       ) : null}
 
       <VStack gap={3}>

@@ -127,11 +127,29 @@ test("parseContent keeps references blocks and drops malformed items", () => {
   });
   assert.equal(parsed.blocks.length, 2);
   const refs = parsed.blocks[0];
+  assert.equal(parsed.blocks[1].kind === "markdown" && parsed.blocks[1].previews, undefined);
   assert.equal(refs.kind, "references");
   if (refs.kind === "references") {
+    // Legacy text previews become the link card's title; a missing
+    // preview falls back to the host.
     assert.deepEqual(refs.items, [
-      { id: "i1", url: "https://example.com", preview: "Example" },
-      { id: "i2", url: "https://example.org", preview: undefined },
+      { id: "i1", url: "https://example.com/", note: undefined, preview: { type: "link", siteName: "example.com", title: "Example" } },
+      { id: "i2", url: "https://example.org/", note: undefined, preview: { type: "link", siteName: "example.org" } },
     ]);
   }
+});
+
+test("page links: hrefs round-trip and resolve per reader", async () => {
+  const { pageLinkHref, pageLinkId, pageLinkResolver } = await import("./page-links.ts");
+  assert.equal(pageLinkId(pageLinkHref("abc-123")), "abc-123");
+  assert.equal(pageLinkId("https://example.com/nodes/x"), null);
+  const resolve = pageLinkResolver({
+    visible: (id) => id !== "hidden",
+    goalId: "g",
+    onGoalPath: (id) => id === "onpath",
+    done: (id) => id === "onpath",
+  });
+  assert.deepEqual(resolve("onpath"), { href: "/nodes/onpath?goal=g", done: true });
+  assert.deepEqual(resolve("other"), { href: "/nodes/other", done: false });
+  assert.equal(resolve("hidden"), null);
 });

@@ -5,6 +5,10 @@
 // upload. Prerequisites are a suggested path only: nothing in this
 // model locks a learner out.
 
+import { parsePreview, parseReferences, type ReferencesBlock, type RefPreview } from "./references.ts";
+
+export type { ReferencesBlock } from "./references.ts";
+
 export type QuizQuestion = {
   id: string;
   prompt: string;
@@ -49,6 +53,10 @@ export type MarkdownBlock = {
   kind: "markdown";
   id: string;
   markdown: string;
+  // Rich previews for link cards (a URL alone on its line), keyed by
+  // normalized URL (lib/link-cards.ts). Fetched once in the Studio and
+  // stored here, so learners never trigger a fetch.
+  previews?: Record<string, RefPreview>;
 };
 
 export type QuizBlock = {
@@ -82,21 +90,10 @@ export function isValidWhiteboardSnapshot(value: unknown): boolean {
   return Boolean(store) && typeof store === "object" && !Array.isArray(store);
 }
 
-// References block: a curated list of external links. Present in live
-// goal-node content since the nodes redesign; render-only in this port
-// (editor support is a follow-up). `preview` is optional display text
-// (title/snippet captured when the reference was added).
-export type ReferenceItem = {
-  id: string;
-  url: string;
-  preview?: string;
-};
-
-export type ReferencesBlock = {
-  kind: "references";
-  id: string;
-  items: ReferenceItem[];
-};
+// References block: a curated list of external links, each with a
+// preview fetched once when it was added (see lib/references.ts for the
+// type and parsing; older rows stored `preview` as plain text, which
+// parseReferences still reads).
 
 export type LessonBlock =
   | VideoBlock
@@ -151,6 +148,7 @@ export function parseContent(value: unknown): LessonContent {
         kind: "markdown",
         id: String(raw.id ?? newId()),
         markdown: typeof raw.markdown === "string" ? raw.markdown : "",
+        previews: parsePreviewMap(raw.previews),
       });
     } else if (raw.kind === "quiz") {
       const questions = Array.isArray(raw.questions)
@@ -178,19 +176,24 @@ export function parseContent(value: unknown): LessonContent {
         questions,
       });
     } else if (raw.kind === "references") {
-      const items = Array.isArray(raw.items)
-        ? (raw.items as Array<Record<string, unknown>>)
-            .filter((it) => it && typeof it.url === "string" && it.url)
-            .map((it) => ({
-              id: String(it.id ?? newId()),
-              url: String(it.url),
-              preview: typeof it.preview === "string" ? it.preview : undefined,
-            }))
-        : [];
-      blocks.push({ kind: "references", id: String(raw.id ?? newId()), items });
+      blocks.push({
+        kind: "references",
+        id: String(raw.id ?? newId()),
+        title: typeof raw.title === "string" ? raw.title : undefined,
+        items: parseReferences(raw.items),
+      });
     }
   }
   return { version: 1, blocks };
+}
+
+function parsePreviewMap(raw: unknown): Record<string, RefPreview> | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const out: Record<string, RefPreview> = {};
+  for (const [url, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (/^https?:\/\//i.test(url)) out[url] = parsePreview(value, url);
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
 }
 
 export function newId(): string {

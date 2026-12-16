@@ -78,3 +78,82 @@
 .markdown-body blockquote {
   @apply border-l-4 border-purple-ring bg-accent-muted py-2 pl-4 pr-3 text-secondary;
 }
+
+/* Milkdown (Studio text blocks): the editable surface reuses
+   .markdown-body, so the editor looks like the learner page. */
+.milkdown-editor .ProseMirror {
+  @apply min-h-32 space-y-5 outline-none;
+  white-space: pre-wrap;
+  word-wrap: break-word;
+}
+.milkdown-editor .ProseMirror li > p {
+  @apply m-0;
+}
+.milkdown-editor .ProseMirror > p:only-child:has(> br:only-child)::before {
+  content: "Write here. Type # for a heading, - for a list, or use the bar above.";
+  @apply pointer-events-none absolute text-border-strong;
+}
+
+/* Math formulas in the Milkdown editor (atom nodes drawn with KaTeX). */
+.milkdown-editor .math-node {
+  @apply cursor-pointer rounded-md transition-colors hover:bg-overlay-hover;
+}
+.milkdown-editor .math-inline {
+  @apply px-0.5;
+}
+.milkdown-editor .math-block {
+  @apply overflow-x-auto py-2;
+}
+.milkdown-editor .math-node.ProseMirror-selectednode {
+  @apply bg-accent-muted outline-2 outline-accent;
+}
+.milkdown-editor .math-empty {
+  @apply text-sm italic text-secondary;
+}
+.markdown-body .katex-display {
+  @apply overflow-x-auto overflow-y-hidden py-1;
+}
+
+/* Zen mode: one text block full screen, larger and airier. */
+.milkdown-editor.zen {
+  @apply text-[18px] leading-[1.85] sm:text-[20px];
+}
+.milkdown-editor.zen .ProseMirror {
+  @apply min-h-[60dvh];
+}
+
+/* Link cards inside the text editor: the card keeps its own look, not
+   the prose link/text styles around it. */
+.milkdown-editor .link-card-node {
+  @apply my-2 rounded-2xl text-base leading-normal;
+}
+.milkdown-editor .link-card-node a {
+  color: inherit;
+  text-decoration: none;
+  font-weight: inherit;
+}
+.milkdown-editor .link-card-node.ProseMirror-selectednode {
+  @apply outline-2 outline-offset-2 outline-accent;
+}
+
+/* Links to other pages in text (lib/page-links.ts): a quiet chip, with
+   a check once the learner has marked that page done. */
+.markdown-body a.page-link {
+  border-radius: 0.375rem;
+  background: var(--color-accent-muted);
+  padding: 0 0.3em;
+  font-weight: 600;
+  text-decoration: none;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+.markdown-body a.page-link:hover {
+  text-decoration: underline;
+}
+.markdown-body a.page-link.is-done::after {
+  content: " ✓";
+  font-weight: 700;
+}
+.milkdown-editor a.page-link {
+  cursor: text;
+}

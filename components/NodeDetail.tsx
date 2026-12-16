@@ -17,7 +17,8 @@ import { useSearchParams } from "next/navigation";
 import { CheckCircle2, Circle } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import { useNodeGraph } from "@/lib/use-node-graph";
-import { dependentsOf, prereqsOf, topoPath } from "@/lib/graph";
+import { closureIds, dependentsOf, prereqsOf, topoPath } from "@/lib/graph";
+import { pageLinkResolver } from "@/lib/page-links";
 import { fetchNodeById, recordNodeViewed } from "@/lib/nodes-api";
 import type { Node, NodeListItem } from "@/lib/content";
 import LessonRenderer from "@/components/LessonRenderer";
@@ -178,6 +179,16 @@ export default function NodeDetail({ nodeId }: { nodeId: string }) {
   const prereqs = prereqsOf(student.graph, nodeId);
   const dependents = dependentsOf(student.graph, nodeId);
   const path = goalId ? topoPath(student.graph, goalId) : [];
+  const goalClosure = goalId ? closureIds(student.graph, goalId) : null;
+  const pageLink = pageLinkResolver({
+    visible: (id) => {
+      const n = student.graph.nodesById.get(id);
+      return Boolean(n && (n.published || n.creator_id === student.userId));
+    },
+    goalId,
+    onGoalPath: (id) => Boolean(goalClosure?.has(id)),
+    done: (id) => student.doneIds.has(id),
+  });
 
   const toggleDone = async () => {
     setToggleError("");
@@ -254,7 +265,7 @@ export default function NodeDetail({ nodeId }: { nodeId: string }) {
             <Text type="supporting">{contentError}</Text>
           </Card>
         ) : shownNode ? (
-          <LessonRenderer content={shownNode.content} />
+          <LessonRenderer content={shownNode.content} pageLink={pageLink} />
         ) : null}
 
         <NodeLinkList
